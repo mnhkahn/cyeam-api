@@ -1,22 +1,13 @@
-use std::{
-    env,
-    sync::OnceLock,
-    time::Duration,
-};
+use std::{env, sync::OnceLock, time::Duration};
 
 use opentelemetry::{
-    global,
+    KeyValue, global,
     metrics::{Counter, Histogram},
     trace::TracerProvider as _,
-    KeyValue,
 };
 use opentelemetry_otlp::{MetricExporter, Protocol, SpanExporter, WithExportConfig};
-use opentelemetry_sdk::{
-    metrics::SdkMeterProvider,
-    trace::SdkTracerProvider,
-    Resource,
-};
-use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _, EnvFilter};
+use opentelemetry_sdk::{Resource, metrics::SdkMeterProvider, trace::SdkTracerProvider};
+use tracing_subscriber::{EnvFilter, layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
 const SERVICE_NAME: &str = "cyeam-api";
 
@@ -41,10 +32,15 @@ pub fn init() -> Option<Telemetry> {
         .ok()
         .filter(|value| !value.is_empty());
     let resource = Resource::builder()
-        .with_service_name(env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| SERVICE_NAME.to_owned()))
+        .with_service_name(
+            env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| SERVICE_NAME.to_owned()),
+        )
         .with_attributes([
             KeyValue::new("service.version", env!("CARGO_PKG_VERSION")),
-            KeyValue::new("deployment.environment.name", env::var("OTEL_DEPLOYMENT_ENVIRONMENT").unwrap_or_else(|_| "production".to_owned())),
+            KeyValue::new(
+                "deployment.environment.name",
+                env::var("OTEL_DEPLOYMENT_ENVIRONMENT").unwrap_or_else(|_| "production".to_owned()),
+            ),
         ])
         .build();
 

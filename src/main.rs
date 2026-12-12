@@ -7,12 +7,12 @@ use std::{
 mod telemetry;
 
 use axum::{
+    Json, Router,
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
 use pinyin::ToPinyin;
 use serde::{Deserialize, Serialize};
@@ -223,20 +223,26 @@ async fn observe_request(request: axum::extract::Request, next: Next) -> Respons
     response
 }
 
-async fn search(
-    State(state): State<AppState>,
-    Query(query): Query<SearchQuery>,
-) -> Response {
+async fn search(State(state): State<AppState>, Query(query): Query<SearchQuery>) -> Response {
     let dictionary = &state.dictionary;
     let Some(raw) = query.parts else {
-        return api_error(StatusCode::BAD_REQUEST, "the parts query parameter is required");
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "the parts query parameter is required",
+        );
     };
     let parts = parse_codepoint(raw.trim()).unwrap_or_else(|| raw.trim().to_owned());
     if parts.is_empty() || parts.chars().count() > MAX_INPUT_CHARS {
-        return api_error(StatusCode::BAD_REQUEST, "parts must contain 1 to 8 supported Han characters");
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "parts must contain 1 to 8 supported Han characters",
+        );
     }
     if !dictionary.supports(&parts) {
-        return api_error(StatusCode::BAD_REQUEST, "parts contains an unsupported component");
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "parts contains an unsupported component",
+        );
     }
 
     let (exact, partial) = dictionary.search(&parts);
@@ -259,7 +265,10 @@ async fn search(
         single_word,
     })
     .into_response();
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=300, s-maxage=86400"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300, s-maxage=86400"),
+    );
     response
 }
 
@@ -269,19 +278,25 @@ async fn lookup_characters(
 ) -> Response {
     let dictionary = &state.dictionary;
     let Some(text) = query.text else {
-        return api_error(StatusCode::BAD_REQUEST, "the text query parameter is required");
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "the text query parameter is required",
+        );
     };
     let text = han_characters(&text);
     if text.is_empty() || text.chars().count() > MAX_LOOKUP_CHARS {
-        return api_error(StatusCode::BAD_REQUEST, "text must contain 1 to 204 Han characters");
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "text must contain 1 to 204 Han characters",
+        );
     }
-    cached_json(CharacterResponse { words: dictionary.character_words(&text), text })
+    cached_json(CharacterResponse {
+        words: dictionary.character_words(&text),
+        text,
+    })
 }
 
-async fn lookup_grade(
-    State(state): State<AppState>,
-    Path(grade): Path<String>,
-) -> Response {
+async fn lookup_grade(State(state): State<AppState>, Path(grade): Path<String>) -> Response {
     let dictionary = &state.dictionary;
     let Some(source) = dictionary.grades.get(grade.as_str()) else {
         return api_error(StatusCode::NOT_FOUND, "unknown grade");
@@ -296,24 +311,30 @@ async fn lookup_grade(
 
 async fn lookup_pinyin(Query(query): Query<TextQuery>) -> Response {
     let Some(raw) = query.text else {
-        return api_error(StatusCode::BAD_REQUEST, "the text query parameter is required");
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "the text query parameter is required",
+        );
     };
     let truncated = raw.chars().count() > MAX_LOOKUP_CHARS;
     let text: String = raw.chars().take(MAX_LOOKUP_CHARS).collect();
     cached_json(PinyinResponse {
-        characters: text.chars().map(|character| PinyinCharacter {
-            character: character.to_string(),
-            pinyin: character.to_pinyin().map(|value| value.with_tone().to_owned()).unwrap_or_default(),
-        }).collect(),
+        characters: text
+            .chars()
+            .map(|character| PinyinCharacter {
+                character: character.to_string(),
+                pinyin: character
+                    .to_pinyin()
+                    .map(|value| value.with_tone().to_owned())
+                    .unwrap_or_default(),
+            })
+            .collect(),
         text,
         truncated,
     })
 }
 
-async fn ascii_image(
-    State(state): State<AppState>,
-    mut multipart: Multipart,
-) -> Response {
+async fn ascii_image(State(state): State<AppState>, mut multipart: Multipart) -> Response {
     let mut columns = ASCII_DEFAULT_COLUMNS;
     let mut image = None;
 
@@ -376,11 +397,15 @@ fn image_to_ascii(data: &[u8], columns: usize) -> Result<String, String> {
     let reader = image::ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()
         .map_err(|error| error.to_string())?;
-    let (width, height) = reader.into_dimensions().map_err(|error| error.to_string())?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|error| error.to_string())?;
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > ASCII_MAX_PIXELS {
         return Err("图片尺寸过大".to_owned());
     }
-    let image = image::load_from_memory(data).map_err(|error| error.to_string())?.to_rgb8();
+    let image = image::load_from_memory(data)
+        .map_err(|error| error.to_string())?
+        .to_rgb8();
     let columns = columns.min(width as usize);
     if columns == 0 {
         return Err("图片尺寸无效".to_owned());
@@ -416,7 +441,10 @@ fn image_to_ascii(data: &[u8], columns: usize) -> Result<String, String> {
 
 fn cached_json<T: Serialize>(value: T) -> Response {
     let mut response = Json(value).into_response();
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=300, s-maxage=86400"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300, s-maxage=86400"),
+    );
     response
 }
 
@@ -431,24 +459,44 @@ async fn cors(request: axum::extract::Request, next: axum::middleware::Next) -> 
         let origin = request.headers().get(header::ORIGIN).cloned();
         let mut response = StatusCode::NO_CONTENT.into_response();
         if let Some(origin) = origin.filter(allowed_origin) {
-            response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-            response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
-            response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("Content-Type"));
-            response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
+            response
+                .headers_mut()
+                .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+            response.headers_mut().insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, OPTIONS"),
+            );
+            response.headers_mut().insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("Content-Type"),
+            );
+            response
+                .headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("Origin"));
         }
         return response;
     }
     let origin = request.headers().get(header::ORIGIN).cloned();
     let mut response = next.run(request).await;
     if let Some(origin) = origin.filter(allowed_origin) {
-        response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        response
+            .headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Origin"));
     }
     response
 }
 
 fn allowed_origin(origin: &HeaderValue) -> bool {
-    matches!(origin.to_str(), Ok("https://www.cyeam.com") | Ok("https://cyeam.com"))
+    matches!(
+        origin.to_str(),
+        Ok("https://www.cyeam.com")
+            | Ok("https://cyeam.com")
+            | Ok("https://homework.cyeam.com")
+            | Ok("http://127.0.0.1:8788")
+    )
 }
 
 #[cfg(test)]
@@ -465,7 +513,10 @@ mod ascii_image_tests {
             .write_to(&mut encoded, ImageFormat::Png)
             .expect("encode test image");
 
-        assert_eq!(image_to_ascii(&encoded.into_inner(), ASCII_DEFAULT_COLUMNS), Ok("  \r\n".to_owned()));
+        assert_eq!(
+            image_to_ascii(&encoded.into_inner(), ASCII_DEFAULT_COLUMNS),
+            Ok("  \r\n".to_owned())
+        );
     }
 
     #[test]
@@ -477,13 +528,16 @@ mod ascii_image_tests {
 impl Dictionary {
     fn load() -> Self {
         let mut dictionary = Self::default();
-        dictionary.strokes = STROKES.lines().filter_map(|line| {
-            let mut fields = line.split('|');
-            let _codepoint = fields.next()?;
-            let character = fields.next()?;
-            let strokes = fields.next()?.parse().ok()?;
-            Some((character.to_owned(), strokes))
-        }).collect();
+        dictionary.strokes = STROKES
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('|');
+                let _codepoint = fields.next()?;
+                let character = fields.next()?;
+                let strokes = fields.next()?.parse().ok()?;
+                Some((character.to_owned(), strokes))
+            })
+            .collect();
         for line in RADICALS.lines() {
             let mut fields = line.split('\t');
             let Some(word) = fields.next().filter(|value| !value.is_empty()) else {
@@ -499,17 +553,34 @@ impl Dictionary {
             dictionary.exact.entry(key).or_default().push(index);
             for (position, part) in parts.iter().enumerate() {
                 if !parts[..position].contains(part) {
-                    dictionary.by_part.entry(part.clone()).or_default().push(index);
+                    dictionary
+                        .by_part
+                        .entry(part.clone())
+                        .or_default()
+                        .push(index);
                 }
             }
             dictionary.by_word.entry(word.to_owned()).or_insert(index);
-            let strokes_after_radical = parts.iter().skip(1).filter_map(|part| dictionary.strokes.get(part)).sum();
-            dictionary.entries.push(Entry { word: word.to_owned(), parts, strokes_after_radical });
+            let strokes_after_radical = parts
+                .iter()
+                .skip(1)
+                .filter_map(|part| dictionary.strokes.get(part))
+                .sum();
+            dictionary.entries.push(Entry {
+                word: word.to_owned(),
+                parts,
+                strokes_after_radical,
+            });
         }
         dictionary.component_variants = variant_map(&[JP_VARIANTS, COMPONENT_VARIANTS]);
         dictionary.char_variants = variant_map(&[CHAR_VARIANTS]);
         dictionary.structures = structure_map();
-        dictionary.phrases = WORDS.lines().map(str::trim).filter(|word| !word.is_empty()).map(str::to_owned).collect();
+        dictionary.phrases = WORDS
+            .lines()
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect();
         dictionary.grades = grade_map();
         dictionary
     }
@@ -521,13 +592,19 @@ impl Dictionary {
             // so dictionary words that never act as a component must pass too.
             self.by_word.contains_key(&part)
                 || self.by_part.contains_key(&part)
-                || self.component_candidates(&part).iter().any(|candidate| self.by_part.contains_key(candidate))
+                || self
+                    .component_candidates(&part)
+                    .iter()
+                    .any(|candidate| self.by_part.contains_key(candidate))
         })
     }
 
     fn component_candidates(&self, part: &str) -> Vec<String> {
         let mut candidates = vec![part.to_owned()];
-        for variants in [self.component_variants.get(part), self.char_variants.get(part)] {
+        for variants in [
+            self.component_variants.get(part),
+            self.char_variants.get(part),
+        ] {
             if let Some(variants) = variants {
                 for value in variants {
                     if !candidates.contains(value) {
@@ -557,7 +634,10 @@ impl Dictionary {
             if indexes.is_empty() {
                 return (exact, Vec::new());
             }
-            if smallest.as_ref().is_none_or(|current| indexes.len() < current.len()) {
+            if smallest
+                .as_ref()
+                .is_none_or(|current| indexes.len() < current.len())
+            {
                 smallest = Some(indexes);
             }
         }
@@ -565,7 +645,13 @@ impl Dictionary {
             .unwrap_or_default()
             .into_iter()
             .filter(|index| !seen.contains(&self.entries[*index].word))
-            .filter(|index| candidates.iter().all(|choices| choices.iter().any(|choice| self.entries[*index].parts.contains(choice))))
+            .filter(|index| {
+                candidates.iter().all(|choices| {
+                    choices
+                        .iter()
+                        .any(|choice| self.entries[*index].parts.contains(choice))
+                })
+            })
             .collect();
         // Duplicate dictionary rows share a part count; break ties by load order
         // so the deduplication below always keeps the same entry.
@@ -584,13 +670,17 @@ impl Dictionary {
         seen: &mut HashSet<String>,
         output: &mut Vec<usize>,
     ) {
-        if output.len() >= MAX_RESULTS { return; }
+        if output.len() >= MAX_RESULTS {
+            return;
+        }
         if offset == candidates.len() {
             if let Some(indexes) = self.exact.get(&component_key(selected)) {
                 for index in indexes {
                     if seen.insert(self.entries[*index].word.clone()) {
                         output.push(*index);
-                        if output.len() >= MAX_RESULTS { break; }
+                        if output.len() >= MAX_RESULTS {
+                            break;
+                        }
                     }
                 }
             }
@@ -600,33 +690,50 @@ impl Dictionary {
             selected.push(candidate.clone());
             self.exact_combinations(candidates, offset + 1, selected, seen, output);
             selected.pop();
-            if output.len() >= MAX_RESULTS { break; }
+            if output.len() >= MAX_RESULTS {
+                break;
+            }
         }
     }
 
     fn words_for(&self, indexes: impl Iterator<Item = usize>) -> Vec<Word> {
-        indexes.map(|index| self.word_from_entry(&self.entries[index])).collect()
+        indexes
+            .map(|index| self.word_from_entry(&self.entries[index]))
+            .collect()
     }
 
     fn word_for_char(&self, word: &str) -> Word {
-        self.by_word.get(word)
+        self.by_word
+            .get(word)
             .map(|index| self.word_from_entry(&self.entries[*index]))
             .unwrap_or_else(|| self.word_without_parts(word))
     }
 
     fn character_variants(&self, word: &str) -> Vec<Word> {
-        self.char_variants.get(word).into_iter().flatten().take(MAX_VARIANTS).map(|variant| self.word_for_char(variant)).collect()
+        self.char_variants
+            .get(word)
+            .into_iter()
+            .flatten()
+            .take(MAX_VARIANTS)
+            .map(|variant| self.word_for_char(variant))
+            .collect()
     }
 
     fn exact_variants(&self, exact: &[usize], partial: &[usize]) -> Vec<Word> {
-        let mut seen: HashSet<&str> = exact.iter().chain(partial).map(|index| self.entries[*index].word.as_str()).collect();
+        let mut seen: HashSet<&str> = exact
+            .iter()
+            .chain(partial)
+            .map(|index| self.entries[*index].word.as_str())
+            .collect();
         let mut results = Vec::new();
         for index in exact {
             if let Some(variants) = self.char_variants.get(&self.entries[*index].word) {
                 for variant in variants {
                     if seen.insert(variant) {
                         results.push(self.word_for_char(variant));
-                        if results.len() == MAX_VARIANTS { return results; }
+                        if results.len() == MAX_VARIANTS {
+                            return results;
+                        }
                     }
                 }
             }
@@ -648,26 +755,61 @@ impl Dictionary {
 
     fn word_without_parts(&self, word: &str) -> Word {
         let character = word.chars().next();
-        let codepoint = character.map(|value| format!("U+{:04X}", value as u32)).unwrap_or_default();
-        let glyph_url = character.filter(|value| *value > '\u{FFFF}').map(|value| format!("https://glyphwiki.org/glyph/u{:x}.svg", value as u32));
-        let pinyin = character.and_then(|value| value.to_pinyin()).map(|value| value.with_tone().to_string()).unwrap_or_default();
-        Word { word: word.to_owned(), pinyin, codepoint, parts: Vec::new(), structure: None, simple_parts: Vec::new(), glyph_url }
+        let codepoint = character
+            .map(|value| format!("U+{:04X}", value as u32))
+            .unwrap_or_default();
+        let glyph_url = character
+            .filter(|value| *value > '\u{FFFF}')
+            .map(|value| format!("https://glyphwiki.org/glyph/u{:x}.svg", value as u32));
+        let pinyin = character
+            .and_then(|value| value.to_pinyin())
+            .map(|value| value.with_tone().to_string())
+            .unwrap_or_default();
+        Word {
+            word: word.to_owned(),
+            pinyin,
+            codepoint,
+            parts: Vec::new(),
+            structure: None,
+            simple_parts: Vec::new(),
+            glyph_url,
+        }
     }
 
     fn character_words(&self, text: &str) -> Vec<CharacterWord> {
-        text.chars().map(|character| self.character_word(&character.to_string())).collect()
+        text.chars()
+            .map(|character| self.character_word(&character.to_string()))
+            .collect()
     }
 
     fn character_word(&self, character: &str) -> CharacterWord {
-        let pinyin = character.chars().next().and_then(|value| value.to_pinyin()).map(|value| value.with_tone().to_owned()).unwrap_or_default();
+        let pinyin = character
+            .chars()
+            .next()
+            .and_then(|value| value.to_pinyin())
+            .map(|value| value.with_tone().to_owned())
+            .unwrap_or_default();
         let Some(index) = self.by_word.get(character) else {
-            return CharacterWord { word: character.to_owned(), bushou: String::new(), exclude_bushou: String::new(), exclude_bushou_stroke: 0, pinyin, zuci: self.phrases_for(character) };
+            return CharacterWord {
+                word: character.to_owned(),
+                bushou: String::new(),
+                exclude_bushou: String::new(),
+                exclude_bushou_stroke: 0,
+                pinyin,
+                zuci: self.phrases_for(character),
+            };
         };
         let entry = &self.entries[*index];
         CharacterWord {
             word: entry.word.clone(),
             bushou: entry.parts.first().cloned().unwrap_or_default(),
-            exclude_bushou: entry.parts.iter().skip(1).cloned().collect::<Vec<_>>().join(" "),
+            exclude_bushou: entry
+                .parts
+                .iter()
+                .skip(1)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" "),
             exclude_bushou_stroke: entry.strokes_after_radical,
             pinyin,
             zuci: self.phrases_for(character),
@@ -676,19 +818,34 @@ impl Dictionary {
 
     fn phrases_for(&self, character: &str) -> Vec<String> {
         let mut results = Vec::with_capacity(2);
-        for phrase in self.phrases.iter().filter(|phrase| phrase.starts_with(character)).chain(self.phrases.iter().filter(|phrase| phrase.contains(character))) {
+        for phrase in self
+            .phrases
+            .iter()
+            .filter(|phrase| phrase.starts_with(character))
+            .chain(
+                self.phrases
+                    .iter()
+                    .filter(|phrase| phrase.contains(character)),
+            )
+        {
             if !results.contains(phrase) {
                 results.push(phrase.clone());
-                if results.len() == 2 { break; }
+                if results.len() == 2 {
+                    break;
+                }
             }
         }
-        while results.len() < 2 { results.push(String::new()); }
+        while results.len() < 2 {
+            results.push(String::new());
+        }
         results
     }
 }
 
 fn han_characters(text: &str) -> String {
-    text.chars().filter(|character| is_han(*character)).collect()
+    text.chars()
+        .filter(|character| is_han(*character))
+        .collect()
 }
 
 fn is_han(character: char) -> bool {
@@ -700,18 +857,54 @@ fn is_han(character: char) -> bool {
 
 fn grade_map() -> HashMap<&'static str, &'static str> {
     HashMap::from([
-        ("onegrade1st", include_str!("../data/chaizi/onegrade1st.txt")),
-        ("onegrade2nd", include_str!("../data/chaizi/onegrade2nd.txt")),
-        ("twograde1st", include_str!("../data/chaizi/twograde1st.txt")),
-        ("twograde2nd", include_str!("../data/chaizi/twograde2nd.txt")),
-        ("threegrade1st", include_str!("../data/chaizi/threegrade1st.txt")),
-        ("threegrade2nd", include_str!("../data/chaizi/threegrade2nd.txt")),
-        ("fourgrade1st", include_str!("../data/chaizi/fourgrade1st.txt")),
-        ("fourgrade2nd", include_str!("../data/chaizi/fourgrade2nd.txt")),
-        ("fivegrade1st", include_str!("../data/chaizi/fivegrade1st.txt")),
-        ("fivegrade2nd", include_str!("../data/chaizi/fivegrade2nd.txt")),
-        ("sixgrade1st", include_str!("../data/chaizi/sixgrade1st.txt")),
-        ("sixgrade2nd", include_str!("../data/chaizi/sixgrade2nd.txt")),
+        (
+            "onegrade1st",
+            include_str!("../data/chaizi/onegrade1st.txt"),
+        ),
+        (
+            "onegrade2nd",
+            include_str!("../data/chaizi/onegrade2nd.txt"),
+        ),
+        (
+            "twograde1st",
+            include_str!("../data/chaizi/twograde1st.txt"),
+        ),
+        (
+            "twograde2nd",
+            include_str!("../data/chaizi/twograde2nd.txt"),
+        ),
+        (
+            "threegrade1st",
+            include_str!("../data/chaizi/threegrade1st.txt"),
+        ),
+        (
+            "threegrade2nd",
+            include_str!("../data/chaizi/threegrade2nd.txt"),
+        ),
+        (
+            "fourgrade1st",
+            include_str!("../data/chaizi/fourgrade1st.txt"),
+        ),
+        (
+            "fourgrade2nd",
+            include_str!("../data/chaizi/fourgrade2nd.txt"),
+        ),
+        (
+            "fivegrade1st",
+            include_str!("../data/chaizi/fivegrade1st.txt"),
+        ),
+        (
+            "fivegrade2nd",
+            include_str!("../data/chaizi/fivegrade2nd.txt"),
+        ),
+        (
+            "sixgrade1st",
+            include_str!("../data/chaizi/sixgrade1st.txt"),
+        ),
+        (
+            "sixgrade2nd",
+            include_str!("../data/chaizi/sixgrade2nd.txt"),
+        ),
     ])
 }
 
@@ -720,7 +913,9 @@ fn variant_map(sources: &[&str]) -> HashMap<String, Vec<String>> {
     for source in sources {
         for line in source.lines() {
             let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() < 2 { continue; }
+            if fields.len() < 2 {
+                continue;
+            }
             for target in &fields[1..] {
                 add_variant(&mut map, fields[0], target);
                 add_variant(&mut map, target, fields[0]);
@@ -732,19 +927,41 @@ fn variant_map(sources: &[&str]) -> HashMap<String, Vec<String>> {
 
 fn add_variant(map: &mut HashMap<String, Vec<String>>, from: &str, to: &str) {
     let variants = map.entry(from.to_owned()).or_default();
-    if !variants.iter().any(|value| value == to) { variants.push(to.to_owned()); }
+    if !variants.iter().any(|value| value == to) {
+        variants.push(to.to_owned());
+    }
 }
 
 fn structure_map() -> HashMap<String, Structure> {
     let names = HashMap::from([
-        ("⿰", "左右结构"), ("⿱", "上下结构"), ("⿲", "左中右结构"), ("⿳", "上中下结构"),
-        ("⿴", "全包围结构"), ("⿵", "半包围结构"), ("⿶", "半包围结构"), ("⿷", "半包围结构"),
-        ("⿸", "半包围结构"), ("⿹", "半包围结构"), ("⿺", "半包围结构"), ("⿻", "镶嵌结构"),
+        ("⿰", "左右结构"),
+        ("⿱", "上下结构"),
+        ("⿲", "左中右结构"),
+        ("⿳", "上中下结构"),
+        ("⿴", "全包围结构"),
+        ("⿵", "半包围结构"),
+        ("⿶", "半包围结构"),
+        ("⿷", "半包围结构"),
+        ("⿸", "半包围结构"),
+        ("⿹", "半包围结构"),
+        ("⿺", "半包围结构"),
+        ("⿻", "镶嵌结构"),
     ]);
-    IDS_STRUCT.lines().filter_map(|line| {
-        let fields: Vec<&str> = line.splitn(3, '\t').collect();
-        (fields.len() == 3).then(|| (fields[0].to_owned(), Structure { name: names.get(fields[1]).unwrap_or(&"").to_string(), parts: fields[2].split_whitespace().map(str::to_owned).collect() }))
-    }).collect()
+    IDS_STRUCT
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.splitn(3, '\t').collect();
+            (fields.len() == 3).then(|| {
+                (
+                    fields[0].to_owned(),
+                    Structure {
+                        name: names.get(fields[1]).unwrap_or(&"").to_string(),
+                        parts: fields[2].split_whitespace().map(str::to_owned).collect(),
+                    },
+                )
+            })
+        })
+        .collect()
 }
 
 fn component_key(parts: &[String]) -> String {
@@ -754,9 +971,14 @@ fn component_key(parts: &[String]) -> String {
 }
 
 fn parse_codepoint(input: &str) -> Option<String> {
-    let hex = input.strip_prefix("U+").or_else(|| input.strip_prefix("u+"))?;
+    let hex = input
+        .strip_prefix("U+")
+        .or_else(|| input.strip_prefix("u+"))?;
     (4..=6).contains(&hex.len()).then_some(())?;
-    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32).map(|value| value.to_string())
+    u32::from_str_radix(hex, 16)
+        .ok()
+        .and_then(char::from_u32)
+        .map(|value| value.to_string())
 }
 
 #[cfg(test)]
@@ -767,9 +989,17 @@ mod tests {
     fn finds_exact_and_simplified_component_matches() {
         let dictionary = Dictionary::load();
         let (exact, _) = dictionary.search("豐去皿");
-        assert!(exact.iter().any(|index| dictionary.entries[*index].word == "豔"));
+        assert!(
+            exact
+                .iter()
+                .any(|index| dictionary.entries[*index].word == "豔")
+        );
         let (exact, _) = dictionary.search("豊去皿");
-        assert!(exact.iter().any(|index| dictionary.entries[*index].word == "豔"));
+        assert!(
+            exact
+                .iter()
+                .any(|index| dictionary.entries[*index].word == "豔")
+        );
     }
 
     #[test]
@@ -796,7 +1026,13 @@ mod tests {
             assert_eq!(dictionary.search("拳"), first);
         }
         let (_, partial) = first;
-        let gen_index = partial.iter().find(|index| dictionary.entries[**index].word == "搼").expect("搼 in partial results");
-        assert_eq!(dictionary.entries[*gen_index].parts, vec!["手".to_owned(), "拳".to_owned()]);
+        let gen_index = partial
+            .iter()
+            .find(|index| dictionary.entries[**index].word == "搼")
+            .expect("搼 in partial results");
+        assert_eq!(
+            dictionary.entries[*gen_index].parts,
+            vec!["手".to_owned(), "拳".to_owned()]
+        );
     }
 }
