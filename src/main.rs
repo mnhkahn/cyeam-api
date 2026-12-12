@@ -24,7 +24,7 @@ const JP_VARIANTS: &str = include_str!("../data/jp_variants.txt");
 const CHAR_VARIANTS: &str = include_str!("../data/char_variants.txt");
 const IDS_STRUCT: &str = include_str!("../data/ids_struct.txt");
 const STROKES: &str = include_str!("../data/stoke.dat");
-const WORDS: &str = include_str!("../data/zuci.txt");
+include!(concat!(env!("OUT_DIR"), "/zuci_table.rs"));
 const MAX_INPUT_CHARS: usize = 8;
 const MAX_LOOKUP_CHARS: usize = 204;
 const MAX_RESULTS: usize = 100;
@@ -59,7 +59,6 @@ struct Dictionary {
     char_variants: HashMap<String, Vec<String>>,
     structures: HashMap<String, Structure>,
     strokes: HashMap<String, u32>,
-    phrases: Vec<String>,
     grades: HashMap<&'static str, &'static str>,
 }
 
@@ -107,7 +106,7 @@ struct CharacterWord {
     exclude_bushou: String,
     exclude_bushou_stroke: u32,
     pinyin: String,
-    zuci: Vec<String>,
+    zuci: [&'static str; 2],
 }
 
 #[derive(Serialize)]
@@ -575,12 +574,6 @@ impl Dictionary {
         dictionary.component_variants = variant_map(&[JP_VARIANTS, COMPONENT_VARIANTS]);
         dictionary.char_variants = variant_map(&[CHAR_VARIANTS]);
         dictionary.structures = structure_map();
-        dictionary.phrases = WORDS
-            .lines()
-            .map(str::trim)
-            .filter(|word| !word.is_empty())
-            .map(str::to_owned)
-            .collect();
         dictionary.grades = grade_map();
         dictionary
     }
@@ -816,29 +809,17 @@ impl Dictionary {
         }
     }
 
-    fn phrases_for(&self, character: &str) -> Vec<String> {
-        let mut results = Vec::with_capacity(2);
-        for phrase in self
-            .phrases
-            .iter()
-            .filter(|phrase| phrase.starts_with(character))
-            .chain(
-                self.phrases
-                    .iter()
-                    .filter(|phrase| phrase.contains(character)),
-            )
-        {
-            if !results.contains(phrase) {
-                results.push(phrase.clone());
-                if results.len() == 2 {
-                    break;
-                }
-            }
-        }
-        while results.len() < 2 {
-            results.push(String::new());
-        }
-        results
+    fn phrases_for(&self, character: &str) -> [&'static str; 2] {
+        character
+            .chars()
+            .next()
+            .and_then(|ch| {
+                ZUCI_TABLE
+                    .binary_search_by_key(&ch, |&(key, _)| key)
+                    .ok()
+                    .map(|index| ZUCI_TABLE[index].1)
+            })
+            .unwrap_or(["", ""])
     }
 }
 
@@ -1034,5 +1015,41 @@ mod tests {
             dictionary.entries[*gen_index].parts,
             vec!["手".to_owned(), "拳".to_owned()]
         );
+    }
+
+    #[test]
+    fn zuci_covers_common_chars_and_all_grade_lists() {
+        let dictionary = Dictionary::load();
+        assert!(
+            ZUCI_TABLE.len() >= 5_000,
+            "expected at least 5000 indexed characters, got {}",
+            ZUCI_TABLE.len()
+        );
+        assert!(
+            ZUCI_TABLE.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "ZUCI_TABLE must be strictly sorted by char"
+        );
+        assert_eq!(dictionary.phrases_for("善"), ["善良", "友善"]);
+        assert_eq!(dictionary.phrases_for("𦏶"), ["", ""]);
+
+        for &(ch, [first, second]) in ZUCI_TABLE {
+            assert!(!first.is_empty(), "empty first phrase for {ch}");
+            assert!(first.contains(ch), "phrase {first} missing {ch}");
+            if !second.is_empty() {
+                assert!(second.contains(ch), "phrase {second} missing {ch}");
+                assert_ne!(first, second, "duplicate phrases for {ch}");
+            }
+        }
+
+        for (grade, source) in &dictionary.grades {
+            for ch in han_characters(source).chars() {
+                let text = ch.to_string();
+                let [first, second] = dictionary.phrases_for(&text);
+                assert!(
+                    !first.is_empty() && !second.is_empty(),
+                    "grade {grade} char {ch} missing two phrases: [{first}, {second}]"
+                );
+            }
+        }
     }
 }

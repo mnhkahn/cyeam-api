@@ -4,6 +4,7 @@ COPY Cargo.toml Cargo.lock* ./
 RUN mkdir src && printf 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
 COPY src ./src
 COPY data ./data
+COPY build.rs ./
 # The dependency layer uses a placeholder main.rs. Touch the real source so
 # Cargo always replaces that placeholder binary, even when Docker normalizes
 # copied file timestamps.
