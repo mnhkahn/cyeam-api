@@ -24,6 +24,7 @@ const JP_VARIANTS: &str = include_str!("../data/jp_variants.txt");
 const CHAR_VARIANTS: &str = include_str!("../data/char_variants.txt");
 const IDS_STRUCT: &str = include_str!("../data/ids_struct.txt");
 const STROKES: &str = include_str!("../data/stoke.dat");
+const PINYIN_OVERRIDES: &str = include_str!("../data/pinyin_overrides.tsv");
 include!(concat!(env!("OUT_DIR"), "/zuci_table.rs"));
 const MAX_INPUT_CHARS: usize = 8;
 const MAX_LOOKUP_CHARS: usize = 204;
@@ -59,6 +60,7 @@ struct Dictionary {
     char_variants: HashMap<String, Vec<String>>,
     structures: HashMap<String, Structure>,
     strokes: HashMap<String, u32>,
+    pinyin_overrides: HashMap<char, String>,
     grades: HashMap<&'static str, &'static str>,
 }
 
@@ -308,13 +310,14 @@ async fn lookup_grade(State(state): State<AppState>, Path(grade): Path<String>) 
     })
 }
 
-async fn lookup_pinyin(Query(query): Query<TextQuery>) -> Response {
+async fn lookup_pinyin(State(state): State<AppState>, Query(query): Query<TextQuery>) -> Response {
     let Some(raw) = query.text else {
         return api_error(
             StatusCode::BAD_REQUEST,
             "the text query parameter is required",
         );
     };
+    let dictionary = &state.dictionary;
     let truncated = raw.chars().count() > MAX_LOOKUP_CHARS;
     let text: String = raw.chars().take(MAX_LOOKUP_CHARS).collect();
     cached_json(PinyinResponse {
@@ -322,10 +325,7 @@ async fn lookup_pinyin(Query(query): Query<TextQuery>) -> Response {
             .chars()
             .map(|character| PinyinCharacter {
                 character: character.to_string(),
-                pinyin: character
-                    .to_pinyin()
-                    .map(|value| value.with_tone().to_owned())
-                    .unwrap_or_default(),
+                pinyin: dictionary.pinyin_for(character),
             })
             .collect(),
         text,
@@ -574,8 +574,21 @@ impl Dictionary {
         dictionary.component_variants = variant_map(&[JP_VARIANTS, COMPONENT_VARIANTS]);
         dictionary.char_variants = variant_map(&[CHAR_VARIANTS]);
         dictionary.structures = structure_map();
+        dictionary.pinyin_overrides = pinyin_override_map();
         dictionary.grades = grade_map();
         dictionary
+    }
+
+    fn pinyin_for(&self, character: char) -> String {
+        self.pinyin_overrides
+            .get(&character)
+            .cloned()
+            .or_else(|| {
+                character
+                    .to_pinyin()
+                    .map(|value| value.with_tone().to_string())
+            })
+            .unwrap_or_default()
     }
 
     fn supports(&self, parts: &str) -> bool {
@@ -755,8 +768,7 @@ impl Dictionary {
             .filter(|value| *value > '\u{FFFF}')
             .map(|value| format!("https://glyphwiki.org/glyph/u{:x}.svg", value as u32));
         let pinyin = character
-            .and_then(|value| value.to_pinyin())
-            .map(|value| value.with_tone().to_string())
+            .map(|value| self.pinyin_for(value))
             .unwrap_or_default();
         Word {
             word: word.to_owned(),
@@ -779,8 +791,7 @@ impl Dictionary {
         let pinyin = character
             .chars()
             .next()
-            .and_then(|value| value.to_pinyin())
-            .map(|value| value.with_tone().to_owned())
+            .map(|value| self.pinyin_for(value))
             .unwrap_or_default();
         let Some(index) = self.by_word.get(character) else {
             return CharacterWord {
@@ -823,6 +834,31 @@ impl Dictionary {
     }
 }
 
+fn pinyin_override_map() -> HashMap<char, String> {
+    PINYIN_OVERRIDES
+        .lines()
+        .filter_map(|raw| {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            Some(line)
+        })
+        .map(|line| {
+            let mut fields = line.split('\t');
+            let word = fields.next().expect("pinyin override character");
+            let pinyin = fields.next().expect("pinyin override value").trim();
+            let mut chars = word.chars();
+            let character = chars.next().expect("pinyin override non-empty character");
+            assert!(
+                chars.next().is_none() && !pinyin.is_empty() && fields.next().is_none(),
+                "pinyin_overrides.tsv: expected single char and one pinyin per row, got {line:?}"
+            );
+            (character, pinyin.to_owned())
+        })
+        .collect()
+}
+
 fn han_characters(text: &str) -> String {
     text.chars()
         .filter(|character| is_han(*character))
@@ -832,7 +868,7 @@ fn han_characters(text: &str) -> String {
 fn is_han(character: char) -> bool {
     matches!(character as u32,
         0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF |
-        0x20000..=0x2EBEF | 0x30000..=0x323AF
+        0x20000..=0x2EE5D | 0x2F800..=0x2FA1F | 0x30000..=0x323AF
     )
 }
 
@@ -981,6 +1017,35 @@ mod tests {
                 .iter()
                 .any(|index| dictionary.entries[*index].word == "豔")
         );
+    }
+
+    #[test]
+    fn pinyin_overrides_cover_missing_cjk_ext_chars() {
+        let dictionary = Dictionary::load();
+        assert_eq!(dictionary.pinyin_for('𧶐'), "lài");
+        assert_eq!(dictionary.pinyin_for('洋'), "yáng");
+        assert_eq!(dictionary.character_word("𧶐").pinyin, "lài");
+        assert_eq!(dictionary.word_for_char("𧶐").pinyin, "lài");
+        assert_eq!(dictionary.character_words("𧶐洋")[0].pinyin, "lài");
+        for (ch, expected) in [
+            ('㐂', "xǐ"),
+            ('㴱', "shēn"),
+            ('𤥜', "mò"),
+            ('𥏼', "zhì"),
+            ('𧪌', "jié"),
+            ('𩓿', "rán"),
+            ('𮶒', "xī"),
+            ('凵', "qiǎn"),
+            ('蛢', "píng"),
+        ] {
+            assert_eq!(dictionary.pinyin_for(ch), expected, "override for {ch}");
+            assert_eq!(dictionary.character_word(&ch.to_string()).pinyin, expected);
+        }
+        for ch in ['𮶒', '凵', '蛢'] {
+            assert!(is_han(ch), "{ch} must not be filtered out of hanzi lookups");
+        }
+        assert!(!is_han('A'));
+        assert!(!is_han('□'));
     }
 
     #[test]
