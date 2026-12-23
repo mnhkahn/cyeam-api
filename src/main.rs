@@ -14,7 +14,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use pinyin::ToPinyin;
 use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
@@ -24,8 +23,8 @@ const JP_VARIANTS: &str = include_str!("../data/jp_variants.txt");
 const CHAR_VARIANTS: &str = include_str!("../data/char_variants.txt");
 const IDS_STRUCT: &str = include_str!("../data/ids_struct.txt");
 const STROKES: &str = include_str!("../data/stoke.dat");
-const PINYIN_OVERRIDES: &str = include_str!("../data/pinyin_overrides.tsv");
 include!(concat!(env!("OUT_DIR"), "/zuci_table.rs"));
+include!(concat!(env!("OUT_DIR"), "/pinyin_table.rs"));
 const MAX_INPUT_CHARS: usize = 8;
 const MAX_LOOKUP_CHARS: usize = 204;
 const MAX_RESULTS: usize = 100;
@@ -60,7 +59,6 @@ struct Dictionary {
     char_variants: HashMap<String, Vec<String>>,
     structures: HashMap<String, Structure>,
     strokes: HashMap<String, u32>,
-    pinyin_overrides: HashMap<char, String>,
     grades: HashMap<&'static str, &'static str>,
 }
 
@@ -310,14 +308,13 @@ async fn lookup_grade(State(state): State<AppState>, Path(grade): Path<String>) 
     })
 }
 
-async fn lookup_pinyin(State(state): State<AppState>, Query(query): Query<TextQuery>) -> Response {
+async fn lookup_pinyin(Query(query): Query<TextQuery>) -> Response {
     let Some(raw) = query.text else {
         return api_error(
             StatusCode::BAD_REQUEST,
             "the text query parameter is required",
         );
     };
-    let dictionary = &state.dictionary;
     let truncated = raw.chars().count() > MAX_LOOKUP_CHARS;
     let text: String = raw.chars().take(MAX_LOOKUP_CHARS).collect();
     cached_json(PinyinResponse {
@@ -325,7 +322,7 @@ async fn lookup_pinyin(State(state): State<AppState>, Query(query): Query<TextQu
             .chars()
             .map(|character| PinyinCharacter {
                 character: character.to_string(),
-                pinyin: dictionary.pinyin_for(character),
+                pinyin: pinyin_of(character),
             })
             .collect(),
         text,
@@ -574,21 +571,8 @@ impl Dictionary {
         dictionary.component_variants = variant_map(&[JP_VARIANTS, COMPONENT_VARIANTS]);
         dictionary.char_variants = variant_map(&[CHAR_VARIANTS]);
         dictionary.structures = structure_map();
-        dictionary.pinyin_overrides = pinyin_override_map();
         dictionary.grades = grade_map();
         dictionary
-    }
-
-    fn pinyin_for(&self, character: char) -> String {
-        self.pinyin_overrides
-            .get(&character)
-            .cloned()
-            .or_else(|| {
-                character
-                    .to_pinyin()
-                    .map(|value| value.with_tone().to_string())
-            })
-            .unwrap_or_default()
     }
 
     fn supports(&self, parts: &str) -> bool {
@@ -767,9 +751,7 @@ impl Dictionary {
         let glyph_url = character
             .filter(|value| *value > '\u{FFFF}')
             .map(|value| format!("https://glyphwiki.org/glyph/u{:x}.svg", value as u32));
-        let pinyin = character
-            .map(|value| self.pinyin_for(value))
-            .unwrap_or_default();
+        let pinyin = character.map(pinyin_of).unwrap_or_default();
         Word {
             word: word.to_owned(),
             pinyin,
@@ -788,11 +770,7 @@ impl Dictionary {
     }
 
     fn character_word(&self, character: &str) -> CharacterWord {
-        let pinyin = character
-            .chars()
-            .next()
-            .map(|value| self.pinyin_for(value))
-            .unwrap_or_default();
+        let pinyin = character.chars().next().map(pinyin_of).unwrap_or_default();
         let Some(index) = self.by_word.get(character) else {
             return CharacterWord {
                 word: character.to_owned(),
@@ -834,29 +812,12 @@ impl Dictionary {
     }
 }
 
-fn pinyin_override_map() -> HashMap<char, String> {
-    PINYIN_OVERRIDES
-        .lines()
-        .filter_map(|raw| {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                return None;
-            }
-            Some(line)
-        })
-        .map(|line| {
-            let mut fields = line.split('\t');
-            let word = fields.next().expect("pinyin override character");
-            let pinyin = fields.next().expect("pinyin override value").trim();
-            let mut chars = word.chars();
-            let character = chars.next().expect("pinyin override non-empty character");
-            assert!(
-                chars.next().is_none() && !pinyin.is_empty() && fields.next().is_none(),
-                "pinyin_overrides.tsv: expected single char and one pinyin per row, got {line:?}"
-            );
-            (character, pinyin.to_owned())
-        })
-        .collect()
+fn pinyin_of(character: char) -> String {
+    PINYIN_TABLE
+        .binary_search_by_key(&character, |&(key, _)| key)
+        .ok()
+        .map(|index| PINYIN_TABLE[index].1.to_owned())
+        .unwrap_or_default()
 }
 
 fn han_characters(text: &str) -> String {
@@ -1020,10 +981,12 @@ mod tests {
     }
 
     #[test]
-    fn pinyin_overrides_cover_missing_cjk_ext_chars() {
+    fn pinyin_table_covers_common_and_rare_chars() {
         let dictionary = Dictionary::load();
-        assert_eq!(dictionary.pinyin_for('𧶐'), "lài");
-        assert_eq!(dictionary.pinyin_for('洋'), "yáng");
+        assert_eq!(PINYIN_TABLE.len(), 46_151);
+        assert_eq!(pinyin_of('洋'), "yáng");
+        assert_eq!(pinyin_of('长'), "zhǎng");
+        assert_eq!(pinyin_of('乐'), "lè");
         assert_eq!(dictionary.character_word("𧶐").pinyin, "lài");
         assert_eq!(dictionary.word_for_char("𧶐").pinyin, "lài");
         assert_eq!(dictionary.character_words("𧶐洋")[0].pinyin, "lài");
@@ -1038,7 +1001,7 @@ mod tests {
             ('凵', "qiǎn"),
             ('蛢', "píng"),
         ] {
-            assert_eq!(dictionary.pinyin_for(ch), expected, "override for {ch}");
+            assert_eq!(pinyin_of(ch), expected, "table pinyin for {ch}");
             assert_eq!(dictionary.character_word(&ch.to_string()).pinyin, expected);
         }
         for ch in ['𮶒', '凵', '蛢'] {
