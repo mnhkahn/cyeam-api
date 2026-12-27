@@ -19,6 +19,7 @@ use tracing::Instrument;
 
 const RADICALS: &str = include_str!("../data/radical.yaml");
 const COMPONENT_VARIANTS: &str = include_str!("../data/component_variants.txt");
+const RADICAL_VARIANTS: &str = include_str!("../data/radical_variants.txt");
 const JP_VARIANTS: &str = include_str!("../data/jp_variants.txt");
 const CHAR_VARIANTS: &str = include_str!("../data/char_variants.txt");
 const IDS_STRUCT: &str = include_str!("../data/ids_struct.txt");
@@ -238,6 +239,7 @@ async fn search(State(state): State<AppState>, Query(query): Query<SearchQuery>)
         );
     }
     if !dictionary.supports(&parts) {
+        tracing::warn!(%parts, "unsupported component in parts");
         return api_error(
             StatusCode::BAD_REQUEST,
             "parts contains an unsupported component",
@@ -254,6 +256,13 @@ async fn search(State(state): State<AppState>, Query(query): Query<SearchQuery>)
         Vec::new()
     };
     let single_word = (parts.chars().count() == 1).then(|| dictionary.word_for_char(&parts));
+    if exact_words.is_empty()
+        && partial_words.is_empty()
+        && variants.is_empty()
+        && character_variants.is_empty()
+    {
+        tracing::info!(%parts, "no results for parts");
+    }
 
     let mut response = Json(SearchResponse {
         parts,
@@ -568,7 +577,8 @@ impl Dictionary {
                 strokes_after_radical,
             });
         }
-        dictionary.component_variants = variant_map(&[JP_VARIANTS, COMPONENT_VARIANTS]);
+        dictionary.component_variants =
+            variant_map(&[JP_VARIANTS, COMPONENT_VARIANTS, RADICAL_VARIANTS]);
         dictionary.char_variants = variant_map(&[CHAR_VARIANTS]);
         dictionary.structures = structure_map();
         dictionary.grades = grade_map();
@@ -1015,6 +1025,22 @@ mod tests {
     fn parses_valid_codepoints() {
         assert_eq!(parse_codepoint("U+263F6"), Some("𦏶".to_owned()));
         assert_eq!(parse_codepoint("U+D800"), None);
+    }
+
+    #[test]
+    fn radical_block_characters_resolve_to_dictionary_components() {
+        let dictionary = Dictionary::load();
+        for parts in ["⺮王廾", "⺮", "⻔", "⻈", "⼀", "⻚"] {
+            assert!(dictionary.supports(parts), "{parts} must be supported");
+        }
+        let (exact, partial) = dictionary.search("⺮");
+        assert!(
+            exact
+                .iter()
+                .chain(&partial)
+                .any(|index| dictionary.entries[*index].parts.contains(&"竹".to_owned())),
+            "⺮ must reach entries with a 竹 component"
+        );
     }
 
     #[test]
