@@ -41,6 +41,8 @@ const ASCII_GRAYS: &[u8] = b"@w#$kdtji. ";
 struct Entry {
     word: String,
     parts: Vec<String>,
+    search_parts: Vec<String>,
+    leaf_parts: Vec<String>,
     strokes_after_radical: u32,
 }
 
@@ -574,8 +576,50 @@ impl Dictionary {
             dictionary.entries.push(Entry {
                 word: word.to_owned(),
                 parts,
+                search_parts: Vec::new(),
+                leaf_parts: Vec::new(),
                 strokes_after_radical,
             });
+        }
+        // Decompositions are hierarchical (筭 = 竹+弄, 弄 = 王+廾), so a query
+        // at one granularity must reach entries recorded at another. Expand
+        // each part down to characters (expansion stops at any part whose own
+        // decomposition contains a stroke like 一丨丿); the full union backs
+        // partial matching, while the component-level leaves (which also stop
+        // at widely used components like 王) back exact matching.
+        let mut search_memo: HashMap<String, Vec<String>> = HashMap::new();
+        let mut leaf_memo: HashMap<String, Vec<String>> = HashMap::new();
+        for index in 0..dictionary.entries.len() {
+            let parts = dictionary.entries[index].parts.clone();
+            let mut search_parts = parts.clone();
+            let mut seen: HashSet<String> = parts.iter().cloned().collect();
+            for part in &parts {
+                for piece in search_component_parts(part, &dictionary, &mut search_memo, 0) {
+                    if seen.insert(piece.clone()) {
+                        search_parts.push(piece);
+                    }
+                }
+            }
+            let leaf_parts: Vec<String> = parts
+                .iter()
+                .flat_map(|part| leaf_component_parts(part, &dictionary, &mut leaf_memo, 0))
+                .collect();
+            let leaf_key = component_key(&leaf_parts);
+            if leaf_key != component_key(&parts) {
+                dictionary.exact.entry(leaf_key).or_default().push(index);
+            }
+            for part in &search_parts {
+                if !parts.contains(part) {
+                    dictionary
+                        .by_part
+                        .entry(part.clone())
+                        .or_default()
+                        .push(index);
+                }
+            }
+            let entry = &mut dictionary.entries[index];
+            entry.search_parts = search_parts;
+            entry.leaf_parts = leaf_parts;
         }
         dictionary.component_variants =
             variant_map(&[JP_VARIANTS, COMPONENT_VARIANTS, RADICAL_VARIANTS]);
@@ -646,10 +690,11 @@ impl Dictionary {
             .into_iter()
             .filter(|index| !seen.contains(&self.entries[*index].word))
             .filter(|index| {
+                let entry = &self.entries[*index];
                 candidates.iter().all(|choices| {
                     choices
                         .iter()
-                        .any(|choice| self.entries[*index].parts.contains(choice))
+                        .any(|choice| entry.search_parts.contains(choice))
                 })
             })
             .collect();
@@ -952,6 +997,99 @@ fn structure_map() -> HashMap<String, Structure> {
         .collect()
 }
 
+// A character is expanded further only while it decomposes into characters;
+// once its own decomposition contains a single-part entry (a stroke such as
+// 一丨丿) the character itself is the component users type. `require_unpopular`
+// additionally stops at components that two or more entries already use
+// (王 stays 王 while the compound 弄 expands to 王+廾).
+fn expands_further(part: &str, dictionary: &Dictionary, require_unpopular: bool) -> bool {
+    let Some(&index) = dictionary.by_word.get(part) else {
+        return false;
+    };
+    let parts = &dictionary.entries[index].parts;
+    if parts.len() < 2 || parts.iter().any(|value| value == part) {
+        return false;
+    }
+    if parts
+        .iter()
+        .any(|child| is_single_part_entry(child, dictionary))
+    {
+        return false;
+    }
+    if require_unpopular {
+        let usage = dictionary
+            .by_part
+            .get(part)
+            .map(|indexes| {
+                indexes
+                    .iter()
+                    .map(|&index| dictionary.entries[index].word.as_str())
+                    .collect::<HashSet<_>>()
+                    .len()
+            })
+            .unwrap_or(0);
+        if usage >= 2 {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_single_part_entry(part: &str, dictionary: &Dictionary) -> bool {
+    dictionary
+        .by_word
+        .get(part)
+        .is_some_and(|&index| dictionary.entries[index].parts.len() == 1)
+}
+
+fn search_component_parts(
+    part: &str,
+    dictionary: &Dictionary,
+    memo: &mut HashMap<String, Vec<String>>,
+    depth: usize,
+) -> Vec<String> {
+    if let Some(parts) = memo.get(part) {
+        return parts.clone();
+    }
+    let mut result = vec![part.to_owned()];
+    let mut seen: HashSet<String> = result.iter().cloned().collect();
+    if depth < 12 && expands_further(part, dictionary, false) {
+        let index = dictionary.by_word[part];
+        for child in dictionary.entries[index].parts.clone() {
+            for piece in search_component_parts(&child, dictionary, memo, depth + 1) {
+                if seen.insert(piece.clone()) {
+                    result.push(piece);
+                }
+            }
+        }
+    }
+    memo.insert(part.to_owned(), result.clone());
+    result
+}
+
+fn leaf_component_parts(
+    part: &str,
+    dictionary: &Dictionary,
+    memo: &mut HashMap<String, Vec<String>>,
+    depth: usize,
+) -> Vec<String> {
+    if let Some(parts) = memo.get(part) {
+        return parts.clone();
+    }
+    let result = if depth < 12 && expands_further(part, dictionary, true) {
+        let index = dictionary.by_word[part];
+        let mut expanded = Vec::new();
+        for child in dictionary.entries[index].parts.clone() {
+            expanded.extend(leaf_component_parts(&child, dictionary, memo, depth + 1));
+        }
+        expanded
+    } else {
+        vec![part.to_owned()]
+    };
+    memo.insert(part.to_owned(), result.clone());
+    result
+}
+
 fn component_key(parts: &[String]) -> String {
     let mut sorted = parts.to_vec();
     sorted.sort_unstable();
@@ -1025,6 +1163,32 @@ mod tests {
     fn parses_valid_codepoints() {
         assert_eq!(parse_codepoint("U+263F6"), Some("𦏶".to_owned()));
         assert_eq!(parse_codepoint("U+D800"), None);
+    }
+
+    #[test]
+    fn compound_parts_expand_so_leaf_queries_match() {
+        let dictionary = Dictionary::load();
+        let (exact, partial) = dictionary.search("⺮王廾");
+        assert!(
+            exact
+                .iter()
+                .chain(&partial)
+                .any(|&index| dictionary.entries[index].word == "筭"),
+            "筭 (竹+弄) must be reachable via leaf parts ⺮王廾"
+        );
+        let index = dictionary.by_word["筭"];
+        assert_eq!(
+            dictionary.entries[index].parts,
+            vec!["竹".to_owned(), "弄".to_owned()]
+        );
+        let (exact, partial) = dictionary.search("木目心");
+        assert!(
+            exact
+                .iter()
+                .chain(&partial)
+                .any(|&index| dictionary.entries[index].word == "想"),
+            "想 (相+心) must be reachable via leaf parts 木目心"
+        );
     }
 
     #[test]
