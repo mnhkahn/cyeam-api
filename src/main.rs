@@ -30,6 +30,7 @@ const MAX_INPUT_CHARS: usize = 8;
 const MAX_LOOKUP_CHARS: usize = 204;
 const MAX_RESULTS: usize = 100;
 const MAX_VARIANTS: usize = 20;
+const MAX_EXACT_COMBINATIONS: usize = 50_000;
 const ASCII_UPLOAD_MAX_BYTES: usize = 4 * 1024 * 1024;
 const ASCII_MAX_PIXELS: u64 = 4_000_000;
 const ASCII_DEFAULT_COLUMNS: usize = 120;
@@ -39,29 +40,68 @@ const ASCII_GRAYS: &[u8] = b"@w#$kdtji. ";
 
 #[derive(Clone, Debug)]
 struct Entry {
-    word: String,
-    parts: Vec<String>,
-    search_parts: Vec<String>,
-    leaf_parts: Vec<String>,
+    word: &'static str,
+    parts: Box<[&'static str]>,
+    extra_search_parts: Box<[&'static str]>,
     strokes_after_radical: u32,
+}
+
+impl Entry {
+    fn has_search_part(&self, part: &str) -> bool {
+        self.parts.contains(&part) || self.extra_search_parts.contains(&part)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 struct Structure {
-    name: String,
-    parts: Vec<String>,
+    name: &'static str,
+    parts: Box<[&'static str]>,
+}
+
+#[derive(Clone)]
+enum IndexList {
+    One(u32),
+    Many(Box<[u32]>),
+}
+
+impl IndexList {
+    fn as_slice(&self) -> &[u32] {
+        match self {
+            Self::One(index) => std::slice::from_ref(index),
+            Self::Many(indexes) => indexes,
+        }
+    }
+
+    fn push(&mut self, value: u32) {
+        let next = match self {
+            Self::One(first) => vec![*first, value],
+            Self::Many(existing) => {
+                let mut vec = Vec::with_capacity(existing.len() + 1);
+                vec.extend_from_slice(existing);
+                vec.push(value);
+                vec
+            }
+        };
+        *self = Self::Many(next.into_boxed_slice());
+    }
+}
+
+fn insert_exact(exact: &mut HashMap<Box<str>, IndexList>, key: Box<str>, index: u32) {
+    exact
+        .entry(key)
+        .and_modify(|list| list.push(index))
+        .or_insert(IndexList::One(index));
 }
 
 #[derive(Clone, Default)]
 struct Dictionary {
     entries: Vec<Entry>,
-    exact: HashMap<String, Vec<usize>>,
-    by_part: HashMap<String, Vec<usize>>,
-    by_word: HashMap<String, usize>,
-    component_variants: HashMap<String, Vec<String>>,
-    char_variants: HashMap<String, Vec<String>>,
-    structures: HashMap<String, Structure>,
-    strokes: HashMap<String, u32>,
+    exact: HashMap<Box<str>, IndexList>,
+    by_part: HashMap<&'static str, Box<[u32]>>,
+    by_word: HashMap<&'static str, u32>,
+    component_variants: HashMap<&'static str, Box<[&'static str]>>,
+    char_variants: HashMap<&'static str, Box<[&'static str]>>,
+    structures: HashMap<&'static str, Structure>,
     grades: HashMap<&'static str, &'static str>,
 }
 
@@ -193,21 +233,55 @@ async fn main() {
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
 
 async fn health() -> &'static str {
     "ok"
 }
 
+fn metric_route(path: &str) -> &'static str {
+    match path {
+        "/healthz" => "/healthz",
+        "/v1/zuzi" => "/v1/zuzi",
+        "/v1/hanzi" => "/v1/hanzi",
+        "/v1/pinyin" => "/v1/pinyin",
+        "/tool/asciiimg/exec" => "/tool/asciiimg/exec",
+        p if p.starts_with("/v1/grades/") && !p["/v1/grades/".len()..].contains('/') => {
+            "/v1/grades/{grade}"
+        }
+        _ => "unmatched",
+    }
+}
+
 async fn observe_request(request: axum::extract::Request, next: Next) -> Response {
     let method = request.method().to_string();
     let path = request.uri().path().to_owned();
+    let route = metric_route(&path);
     let span = tracing::info_span!(
         "http.server.request",
         otel.kind = "server",
         http.request.method = %method,
-        http.route = %path,
+        http.route = route,
         url.path = %path,
         http.response.status_code = tracing::field::Empty,
     );
@@ -215,7 +289,7 @@ async fn observe_request(request: axum::extract::Request, next: Next) -> Respons
     let response = next.run(request).instrument(span.clone()).await;
     let status = response.status().as_u16();
     span.record("http.response.status_code", status);
-    telemetry::record_request(&method, &path, status, started.elapsed());
+    telemetry::record_request(&method, route, status, started.elapsed());
 
     if response.status().is_server_error() {
         tracing::error!(parent: &span, duration_ms = started.elapsed().as_secs_f64() * 1_000.0, "request failed");
@@ -534,125 +608,163 @@ mod ascii_image_tests {
 
 impl Dictionary {
     fn load() -> Self {
-        let mut dictionary = Self::default();
-        dictionary.strokes = STROKES
+        let strokes: HashMap<&'static str, u32> = STROKES
             .lines()
             .filter_map(|line| {
                 let mut fields = line.split('|');
                 let _codepoint = fields.next()?;
                 let character = fields.next()?;
                 let strokes = fields.next()?.parse().ok()?;
-                Some((character.to_owned(), strokes))
+                Some((character, strokes))
             })
             .collect();
+
+        let mut entries: Vec<Entry> = Vec::with_capacity(110_000);
+        let mut exact: HashMap<Box<str>, IndexList> = HashMap::with_capacity(110_000);
+        let mut by_part_builder: HashMap<&'static str, Vec<u32>> = HashMap::with_capacity(10_000);
+        let mut by_word: HashMap<&'static str, u32> = HashMap::with_capacity(90_000);
+
         for line in RADICALS.lines() {
             let mut fields = line.split('\t');
             let Some(word) = fields.next().filter(|value| !value.is_empty()) else {
                 continue;
             };
-            let Some(parts) = fields.next() else { continue };
-            let parts: Vec<String> = parts.split_whitespace().map(str::to_owned).collect();
+            let Some(parts_field) = fields.next() else {
+                continue;
+            };
+            let parts: Vec<&'static str> = parts_field.split_whitespace().collect();
             if parts.is_empty() {
                 continue;
             }
-            let index = dictionary.entries.len();
-            let key = component_key(&parts);
-            dictionary.exact.entry(key).or_default().push(index);
-            for (position, part) in parts.iter().enumerate() {
-                if !parts[..position].contains(part) {
-                    dictionary
-                        .by_part
-                        .entry(part.clone())
-                        .or_default()
-                        .push(index);
+            let index = entries.len() as u32;
+            let key = component_key(&parts).into_boxed_str();
+            insert_exact(&mut exact, key, index);
+            for (position, &part) in parts.iter().enumerate() {
+                if !parts[..position].contains(&part) {
+                    by_part_builder.entry(part).or_default().push(index);
                 }
             }
-            dictionary.by_word.entry(word.to_owned()).or_insert(index);
+            by_word.entry(word).or_insert(index);
             let strokes_after_radical = parts
                 .iter()
                 .skip(1)
-                .filter_map(|part| dictionary.strokes.get(part))
+                .filter_map(|part| strokes.get(part))
                 .sum();
-            dictionary.entries.push(Entry {
-                word: word.to_owned(),
-                parts,
-                search_parts: Vec::new(),
-                leaf_parts: Vec::new(),
+            entries.push(Entry {
+                word,
+                parts: parts.into_boxed_slice(),
+                extra_search_parts: Box::new([]),
                 strokes_after_radical,
             });
         }
+        drop(strokes);
+
         // Decompositions are hierarchical (筭 = 竹+弄, 弄 = 王+廾), so a query
         // at one granularity must reach entries recorded at another. Expand
         // each part down to characters (expansion stops at any part whose own
         // decomposition contains a stroke like 一丨丿); the full union backs
         // partial matching, while the component-level leaves (which also stop
         // at widely used components like 王) back exact matching.
-        let mut search_memo: HashMap<String, Vec<String>> = HashMap::new();
-        let mut leaf_memo: HashMap<String, Vec<String>> = HashMap::new();
-        for index in 0..dictionary.entries.len() {
-            let parts = dictionary.entries[index].parts.clone();
-            let mut search_parts = parts.clone();
-            let mut seen: HashSet<String> = parts.iter().cloned().collect();
-            for part in &parts {
-                for piece in search_component_parts(part, &dictionary, &mut search_memo, 0) {
-                    if seen.insert(piece.clone()) {
-                        search_parts.push(piece);
+        let mut search_memo: HashMap<&'static str, Box<[&'static str]>> =
+            HashMap::with_capacity(10_000);
+        let mut leaf_memo: HashMap<&'static str, Box<[&'static str]>> =
+            HashMap::with_capacity(10_000);
+        let mut extra_buf: Vec<&'static str> = Vec::new();
+        let mut leaf_buf: Vec<&'static str> = Vec::new();
+        let mut key_buf = String::new();
+        let mut sort_buf: Vec<&'static str> = Vec::new();
+
+        for index in 0..entries.len() {
+            extra_buf.clear();
+            leaf_buf.clear();
+
+            for part_pos in 0..entries[index].parts.len() {
+                let part = entries[index].parts[part_pos];
+                let expanded =
+                    search_component_parts(part, &entries, &by_word, &mut search_memo, 0);
+                for &piece in expanded {
+                    if !entries[index].parts.contains(&piece) && !extra_buf.contains(&piece) {
+                        extra_buf.push(piece);
                     }
                 }
             }
-            let leaf_parts: Vec<String> = parts
-                .iter()
-                .flat_map(|part| leaf_component_parts(part, &dictionary, &mut leaf_memo, 0))
-                .collect();
-            let leaf_key = component_key(&leaf_parts);
-            if leaf_key != component_key(&parts) {
-                dictionary.exact.entry(leaf_key).or_default().push(index);
+
+            for part_pos in 0..entries[index].parts.len() {
+                let part = entries[index].parts[part_pos];
+                let leaves = leaf_component_parts(
+                    part,
+                    &entries,
+                    &by_word,
+                    &by_part_builder,
+                    &mut leaf_memo,
+                    0,
+                );
+                leaf_buf.extend_from_slice(leaves);
             }
-            for part in &search_parts {
-                if !parts.contains(part) {
-                    dictionary
-                        .by_part
-                        .entry(part.clone())
-                        .or_default()
-                        .push(index);
+
+            if leaf_buf.as_slice() != &*entries[index].parts {
+                let parts_key = component_key(&entries[index].parts);
+                component_key_into(&leaf_buf, &mut sort_buf, &mut key_buf);
+                if key_buf != parts_key {
+                    insert_exact(&mut exact, key_buf.as_str().into(), index as u32);
                 }
             }
-            let entry = &mut dictionary.entries[index];
-            entry.search_parts = search_parts;
-            entry.leaf_parts = leaf_parts;
+
+            for &part in &extra_buf {
+                by_part_builder.entry(part).or_default().push(index as u32);
+            }
+            if !extra_buf.is_empty() {
+                entries[index].extra_search_parts = extra_buf.as_slice().into();
+            }
         }
-        dictionary.component_variants =
-            variant_map(&[JP_VARIANTS, COMPONENT_VARIANTS, RADICAL_VARIANTS]);
-        dictionary.char_variants = variant_map(&[CHAR_VARIANTS]);
-        dictionary.structures = structure_map();
-        dictionary.grades = grade_map();
-        dictionary
+        drop(search_memo);
+        drop(leaf_memo);
+
+        entries.shrink_to_fit();
+        by_word.shrink_to_fit();
+        exact.shrink_to_fit();
+        let by_part = by_part_builder
+            .into_iter()
+            .map(|(key, values)| (key, values.into_boxed_slice()))
+            .collect();
+
+        Self {
+            entries,
+            exact,
+            by_part,
+            by_word,
+            component_variants: variant_map(&[JP_VARIANTS, COMPONENT_VARIANTS, RADICAL_VARIANTS]),
+            char_variants: variant_map(&[CHAR_VARIANTS]),
+            structures: structure_map(),
+            grades: grade_map(),
+        }
     }
 
     fn supports(&self, parts: &str) -> bool {
+        let mut buf = [0_u8; 4];
         parts.chars().all(|character| {
-            let part = character.to_string();
+            let part = character.encode_utf8(&mut buf);
             // Single-character queries also serve "decompose this word" lookups,
             // so dictionary words that never act as a component must pass too.
-            self.by_word.contains_key(&part)
-                || self.by_part.contains_key(&part)
+            self.by_word.contains_key(part)
+                || self.by_part.contains_key(part)
                 || self
-                    .component_candidates(&part)
+                    .component_candidates(part)
                     .iter()
-                    .any(|candidate| self.by_part.contains_key(candidate))
+                    .any(|&candidate| self.by_part.contains_key(candidate))
         })
     }
 
-    fn component_candidates(&self, part: &str) -> Vec<String> {
-        let mut candidates = vec![part.to_owned()];
+    fn component_candidates<'a>(&self, part: &'a str) -> Vec<&'a str> {
+        let mut candidates = vec![part];
         for variants in [
             self.component_variants.get(part),
             self.char_variants.get(part),
         ] {
             if let Some(variants) = variants {
-                for value in variants {
-                    if !candidates.contains(value) {
-                        candidates.push(value.clone());
+                for &value in variants.iter() {
+                    if !candidates.contains(&value) {
+                        candidates.push(value);
                     }
                 }
             }
@@ -661,19 +773,54 @@ impl Dictionary {
     }
 
     fn search(&self, parts: &str) -> (Vec<usize>, Vec<usize>) {
-        let candidates: Vec<Vec<String>> = parts
-            .chars()
-            .map(|character| self.component_candidates(&character.to_string()))
+        let part_slices: Vec<&str> = parts
+            .char_indices()
+            .map(|(start, ch)| &parts[start..start + ch.len_utf8()])
             .collect();
+        let candidates: Vec<Vec<&str>> = part_slices
+            .iter()
+            .map(|&part| self.component_candidates(part))
+            .collect();
+        let exact_candidates: Vec<Vec<&str>> = candidates
+            .iter()
+            .map(|choices| {
+                choices
+                    .iter()
+                    .copied()
+                    .filter(|&choice| self.by_part.contains_key(choice))
+                    .collect()
+            })
+            .collect();
+
         let mut exact = Vec::new();
-        let mut seen = HashSet::new();
-        self.exact_combinations(&candidates, 0, &mut Vec::new(), &mut seen, &mut exact);
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        if exact_candidates.iter().all(|choices| !choices.is_empty()) {
+            let mut selected = Vec::with_capacity(exact_candidates.len());
+            let mut sort_buf = Vec::with_capacity(exact_candidates.len());
+            let mut key_buf = String::new();
+            let mut remaining = MAX_EXACT_COMBINATIONS;
+            self.exact_combinations(
+                &exact_candidates,
+                0,
+                &mut selected,
+                &mut sort_buf,
+                &mut key_buf,
+                &mut remaining,
+                &mut seen,
+                &mut exact,
+            );
+        }
 
         let mut smallest: Option<HashSet<usize>> = None;
-        for candidates in &candidates {
-            let indexes: HashSet<usize> = candidates
+        for choices in &candidates {
+            let indexes: HashSet<usize> = choices
                 .iter()
-                .flat_map(|candidate| self.by_part.get(candidate).into_iter().flatten().copied())
+                .flat_map(|&candidate| {
+                    self.by_part
+                        .get(candidate)
+                        .into_iter()
+                        .flat_map(|list| list.iter().map(|&idx| idx as usize))
+                })
                 .collect();
             if indexes.is_empty() {
                 return (exact, Vec::new());
@@ -688,41 +835,46 @@ impl Dictionary {
         let mut partial: Vec<usize> = smallest
             .unwrap_or_default()
             .into_iter()
-            .filter(|index| !seen.contains(&self.entries[*index].word))
-            .filter(|index| {
-                let entry = &self.entries[*index];
-                candidates.iter().all(|choices| {
-                    choices
-                        .iter()
-                        .any(|choice| entry.search_parts.contains(choice))
-                })
+            .filter(|&index| !seen.contains(self.entries[index].word))
+            .filter(|&index| {
+                let entry = &self.entries[index];
+                candidates
+                    .iter()
+                    .all(|choices| choices.iter().any(|&choice| entry.has_search_part(choice)))
             })
             .collect();
         // Duplicate dictionary rows share a part count; break ties by load order
         // so the deduplication below always keeps the same entry.
-        partial.sort_by_key(|index| (self.entries[*index].parts.len(), *index));
-        let mut partial_seen = HashSet::new();
-        partial.retain(|index| partial_seen.insert(self.entries[*index].word.clone()));
+        partial.sort_by_key(|&index| (self.entries[index].parts.len(), index));
+        let mut partial_seen: HashSet<&'static str> = HashSet::new();
+        partial.retain(|&index| partial_seen.insert(self.entries[index].word));
         partial.truncate(MAX_RESULTS);
         (exact, partial)
     }
 
-    fn exact_combinations(
+    #[allow(clippy::too_many_arguments)]
+    fn exact_combinations<'a>(
         &self,
-        candidates: &[Vec<String>],
+        candidates: &[Vec<&'a str>],
         offset: usize,
-        selected: &mut Vec<String>,
-        seen: &mut HashSet<String>,
+        selected: &mut Vec<&'a str>,
+        sort_buf: &mut Vec<&'a str>,
+        key_buf: &mut String,
+        remaining: &mut usize,
+        seen: &mut HashSet<&'static str>,
         output: &mut Vec<usize>,
     ) {
-        if output.len() >= MAX_RESULTS {
+        if output.len() >= MAX_RESULTS || *remaining == 0 {
             return;
         }
         if offset == candidates.len() {
-            if let Some(indexes) = self.exact.get(&component_key(selected)) {
-                for index in indexes {
-                    if seen.insert(self.entries[*index].word.clone()) {
-                        output.push(*index);
+            *remaining -= 1;
+            component_key_into(selected, sort_buf, key_buf);
+            if let Some(indexes) = self.exact.get(key_buf.as_str()) {
+                for &index in indexes.as_slice() {
+                    let index = index as usize;
+                    if seen.insert(self.entries[index].word) {
+                        output.push(index);
                         if output.len() >= MAX_RESULTS {
                             break;
                         }
@@ -731,11 +883,20 @@ impl Dictionary {
             }
             return;
         }
-        for candidate in &candidates[offset] {
-            selected.push(candidate.clone());
-            self.exact_combinations(candidates, offset + 1, selected, seen, output);
+        for &candidate in &candidates[offset] {
+            selected.push(candidate);
+            self.exact_combinations(
+                candidates,
+                offset + 1,
+                selected,
+                sort_buf,
+                key_buf,
+                remaining,
+                seen,
+                output,
+            );
             selected.pop();
-            if output.len() >= MAX_RESULTS {
+            if output.len() >= MAX_RESULTS || *remaining == 0 {
                 break;
             }
         }
@@ -750,7 +911,7 @@ impl Dictionary {
     fn word_for_char(&self, word: &str) -> Word {
         self.by_word
             .get(word)
-            .map(|index| self.word_from_entry(&self.entries[*index]))
+            .map(|&index| self.word_from_entry(&self.entries[index as usize]))
             .unwrap_or_else(|| self.word_without_parts(word))
     }
 
@@ -758,7 +919,7 @@ impl Dictionary {
         self.char_variants
             .get(word)
             .into_iter()
-            .flatten()
+            .flat_map(|variants| variants.iter().copied())
             .take(MAX_VARIANTS)
             .map(|variant| self.word_for_char(variant))
             .collect()
@@ -768,12 +929,12 @@ impl Dictionary {
         let mut seen: HashSet<&str> = exact
             .iter()
             .chain(partial)
-            .map(|index| self.entries[*index].word.as_str())
+            .map(|&index| self.entries[index].word)
             .collect();
         let mut results = Vec::new();
-        for index in exact {
-            if let Some(variants) = self.char_variants.get(&self.entries[*index].word) {
-                for variant in variants {
+        for &index in exact {
+            if let Some(variants) = self.char_variants.get(self.entries[index].word) {
+                for &variant in variants.iter() {
                     if seen.insert(variant) {
                         results.push(self.word_for_char(variant));
                         if results.len() == MAX_VARIANTS {
@@ -787,12 +948,16 @@ impl Dictionary {
     }
 
     fn word_from_entry(&self, entry: &Entry) -> Word {
-        let mut word = self.word_without_parts(&entry.word);
-        word.parts = entry.parts.clone();
-        if let Some(structure) = self.structures.get(&entry.word) {
-            if structure.parts != word.parts {
-                word.structure = Some(structure.name.clone());
-                word.simple_parts = structure.parts.clone();
+        let mut word = self.word_without_parts(entry.word);
+        word.parts = entry.parts.iter().map(|&part| part.to_owned()).collect();
+        if let Some(structure) = self.structures.get(entry.word) {
+            if *structure.parts != *entry.parts {
+                word.structure = Some(structure.name.to_owned());
+                word.simple_parts = structure
+                    .parts
+                    .iter()
+                    .map(|&part| part.to_owned())
+                    .collect();
             }
         }
         word
@@ -826,7 +991,7 @@ impl Dictionary {
 
     fn character_word(&self, character: &str) -> CharacterWord {
         let pinyin = character.chars().next().map(pinyin_of).unwrap_or_default();
-        let Some(index) = self.by_word.get(character) else {
+        let Some(&index) = self.by_word.get(character) else {
             return CharacterWord {
                 word: character.to_owned(),
                 bushou: String::new(),
@@ -836,17 +1001,11 @@ impl Dictionary {
                 zuci: self.phrases_for(character),
             };
         };
-        let entry = &self.entries[*index];
+        let entry = &self.entries[index as usize];
         CharacterWord {
-            word: entry.word.clone(),
-            bushou: entry.parts.first().cloned().unwrap_or_default(),
-            exclude_bushou: entry
-                .parts
-                .iter()
-                .skip(1)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" "),
+            word: entry.word.to_owned(),
+            bushou: entry.parts.first().copied().unwrap_or_default().to_owned(),
+            exclude_bushou: entry.parts.get(1..).unwrap_or_default().join(" "),
             exclude_bushou_stroke: entry.strokes_after_radical,
             pinyin,
             zuci: self.phrases_for(character),
@@ -941,159 +1100,188 @@ fn grade_map() -> HashMap<&'static str, &'static str> {
     ])
 }
 
-fn variant_map(sources: &[&str]) -> HashMap<String, Vec<String>> {
-    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+fn variant_map(sources: &[&'static str]) -> HashMap<&'static str, Box<[&'static str]>> {
+    let mut map: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
     for source in sources {
         for line in source.lines() {
-            let fields: Vec<&str> = line.split_whitespace().collect();
+            let fields: Vec<&'static str> = line.split_whitespace().collect();
             if fields.len() < 2 {
                 continue;
             }
-            for target in &fields[1..] {
+            for &target in &fields[1..] {
                 add_variant(&mut map, fields[0], target);
                 add_variant(&mut map, target, fields[0]);
             }
         }
     }
-    map
+    map.into_iter()
+        .map(|(key, values)| (key, values.into_boxed_slice()))
+        .collect()
 }
 
-fn add_variant(map: &mut HashMap<String, Vec<String>>, from: &str, to: &str) {
-    let variants = map.entry(from.to_owned()).or_default();
-    if !variants.iter().any(|value| value == to) {
-        variants.push(to.to_owned());
+fn add_variant(
+    map: &mut HashMap<&'static str, Vec<&'static str>>,
+    from: &'static str,
+    to: &'static str,
+) {
+    let variants = map.entry(from).or_default();
+    if !variants.contains(&to) {
+        variants.push(to);
     }
 }
 
-fn structure_map() -> HashMap<String, Structure> {
-    let names = HashMap::from([
-        ("⿰", "左右结构"),
-        ("⿱", "上下结构"),
-        ("⿲", "左中右结构"),
-        ("⿳", "上中下结构"),
-        ("⿴", "全包围结构"),
-        ("⿵", "半包围结构"),
-        ("⿶", "半包围结构"),
-        ("⿷", "半包围结构"),
-        ("⿸", "半包围结构"),
-        ("⿹", "半包围结构"),
-        ("⿺", "半包围结构"),
-        ("⿻", "镶嵌结构"),
-    ]);
-    IDS_STRUCT
-        .lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.splitn(3, '\t').collect();
-            (fields.len() == 3).then(|| {
-                (
-                    fields[0].to_owned(),
-                    Structure {
-                        name: names.get(fields[1]).unwrap_or(&"").to_string(),
-                        parts: fields[2].split_whitespace().map(str::to_owned).collect(),
-                    },
-                )
-            })
-        })
-        .collect()
+fn structure_map() -> HashMap<&'static str, Structure> {
+    let mut map = HashMap::with_capacity(80_000);
+    for line in IDS_STRUCT.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let (Some(word), Some(marker), Some(parts_field)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let name = match marker {
+            "⿰" => "左右结构",
+            "⿱" => "上下结构",
+            "⿲" => "左中右结构",
+            "⿳" => "上中下结构",
+            "⿴" => "全包围结构",
+            "⿵" | "⿶" | "⿷" | "⿸" | "⿹" | "⿺" => "半包围结构",
+            "⿻" => "镶嵌结构",
+            _ => "",
+        };
+        let parts: Box<[&'static str]> = parts_field.split_whitespace().collect();
+        map.insert(word, Structure { name, parts });
+    }
+    map.shrink_to_fit();
+    map
 }
 
 // A character is expanded further only while it decomposes into characters;
 // once its own decomposition contains a single-part entry (a stroke such as
-// 一丨丿) the character itself is the component users type. `require_unpopular`
-// additionally stops at components that two or more entries already use
-// (王 stays 王 while the compound 弄 expands to 王+廾).
-fn expands_further(part: &str, dictionary: &Dictionary, require_unpopular: bool) -> bool {
-    let Some(&index) = dictionary.by_word.get(part) else {
+// 一丨丿) the character itself is the component users type. `by_part` is only
+// passed for leaf expansion, where we additionally stop at components that two
+// or more entries already use (王 stays 王 while the compound 弄 expands to 王+廾).
+fn expands_further(
+    part: &str,
+    entries: &[Entry],
+    by_word: &HashMap<&'static str, u32>,
+    by_part: Option<&HashMap<&'static str, Vec<u32>>>,
+) -> bool {
+    let Some(&index) = by_word.get(part) else {
         return false;
     };
-    let parts = &dictionary.entries[index].parts;
-    if parts.len() < 2 || parts.iter().any(|value| value == part) {
+    let parts = &entries[index as usize].parts;
+    if parts.len() < 2 || parts.contains(&part) {
         return false;
     }
     if parts
         .iter()
-        .any(|child| is_single_part_entry(child, dictionary))
+        .any(|&child| is_single_part_entry(child, entries, by_word))
     {
         return false;
     }
-    if require_unpopular {
-        let usage = dictionary
-            .by_part
-            .get(part)
-            .map(|indexes| {
-                indexes
-                    .iter()
-                    .map(|&index| dictionary.entries[index].word.as_str())
-                    .collect::<HashSet<_>>()
-                    .len()
-            })
-            .unwrap_or(0);
-        if usage >= 2 {
-            return false;
+    if let Some(by_part) = by_part {
+        if let Some(indexes) = by_part.get(part) {
+            if has_at_least_two_words(indexes, entries) {
+                return false;
+            }
         }
     }
     true
 }
 
-fn is_single_part_entry(part: &str, dictionary: &Dictionary) -> bool {
-    dictionary
-        .by_word
-        .get(part)
-        .is_some_and(|&index| dictionary.entries[index].parts.len() == 1)
+fn has_at_least_two_words(indexes: &[u32], entries: &[Entry]) -> bool {
+    let mut first: Option<&'static str> = None;
+    for &index in indexes {
+        let word = entries[index as usize].word;
+        match first {
+            None => first = Some(word),
+            Some(existing) if existing != word => return true,
+            Some(_) => {}
+        }
+    }
+    false
 }
 
-fn search_component_parts(
+fn is_single_part_entry(
     part: &str,
-    dictionary: &Dictionary,
-    memo: &mut HashMap<String, Vec<String>>,
+    entries: &[Entry],
+    by_word: &HashMap<&'static str, u32>,
+) -> bool {
+    by_word
+        .get(part)
+        .is_some_and(|&index| entries[index as usize].parts.len() == 1)
+}
+
+fn search_component_parts<'a>(
+    part: &'static str,
+    entries: &[Entry],
+    by_word: &HashMap<&'static str, u32>,
+    memo: &'a mut HashMap<&'static str, Box<[&'static str]>>,
     depth: usize,
-) -> Vec<String> {
-    if let Some(parts) = memo.get(part) {
-        return parts.clone();
-    }
-    let mut result = vec![part.to_owned()];
-    let mut seen: HashSet<String> = result.iter().cloned().collect();
-    if depth < 12 && expands_further(part, dictionary, false) {
-        let index = dictionary.by_word[part];
-        for child in dictionary.entries[index].parts.clone() {
-            for piece in search_component_parts(&child, dictionary, memo, depth + 1) {
-                if seen.insert(piece.clone()) {
-                    result.push(piece);
+) -> &'a [&'static str] {
+    if !memo.contains_key(part) {
+        let mut result = vec![part];
+        if depth < 12 && expands_further(part, entries, by_word, None) {
+            let index = by_word[part] as usize;
+            for &child in entries[index].parts.iter() {
+                let child_parts = search_component_parts(child, entries, by_word, memo, depth + 1);
+                for &piece in child_parts {
+                    if !result.contains(&piece) {
+                        result.push(piece);
+                    }
                 }
             }
         }
+        memo.insert(part, result.into_boxed_slice());
     }
-    memo.insert(part.to_owned(), result.clone());
-    result
+    &memo[part]
 }
 
-fn leaf_component_parts(
-    part: &str,
-    dictionary: &Dictionary,
-    memo: &mut HashMap<String, Vec<String>>,
+fn leaf_component_parts<'a>(
+    part: &'static str,
+    entries: &[Entry],
+    by_word: &HashMap<&'static str, u32>,
+    by_part: &HashMap<&'static str, Vec<u32>>,
+    memo: &'a mut HashMap<&'static str, Box<[&'static str]>>,
     depth: usize,
-) -> Vec<String> {
-    if let Some(parts) = memo.get(part) {
-        return parts.clone();
+) -> &'a [&'static str] {
+    if !memo.contains_key(part) {
+        let result = if depth < 12 && expands_further(part, entries, by_word, Some(by_part)) {
+            let index = by_word[part] as usize;
+            let mut expanded = Vec::new();
+            for &child in entries[index].parts.iter() {
+                let child_leaves =
+                    leaf_component_parts(child, entries, by_word, by_part, memo, depth + 1);
+                expanded.extend_from_slice(child_leaves);
+            }
+            expanded.into_boxed_slice()
+        } else {
+            Box::new([part])
+        };
+        memo.insert(part, result);
     }
-    let result = if depth < 12 && expands_further(part, dictionary, true) {
-        let index = dictionary.by_word[part];
-        let mut expanded = Vec::new();
-        for child in dictionary.entries[index].parts.clone() {
-            expanded.extend(leaf_component_parts(&child, dictionary, memo, depth + 1));
-        }
-        expanded
-    } else {
-        vec![part.to_owned()]
-    };
-    memo.insert(part.to_owned(), result.clone());
-    result
+    &memo[part]
 }
 
-fn component_key(parts: &[String]) -> String {
-    let mut sorted = parts.to_vec();
-    sorted.sort_unstable();
-    sorted.join(" ")
+fn component_key(parts: &[&str]) -> String {
+    let mut sort_buf = Vec::with_capacity(parts.len());
+    let mut key_buf = String::new();
+    component_key_into(parts, &mut sort_buf, &mut key_buf);
+    key_buf
+}
+
+fn component_key_into<'a>(parts: &[&'a str], sort_buf: &mut Vec<&'a str>, out: &mut String) {
+    sort_buf.clear();
+    sort_buf.extend_from_slice(parts);
+    sort_buf.sort_unstable();
+    out.clear();
+    for (idx, &part) in sort_buf.iter().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
 }
 
 fn parse_codepoint(input: &str) -> Option<String> {
@@ -1176,11 +1364,8 @@ mod tests {
                 .any(|&index| dictionary.entries[index].word == "筭"),
             "筭 (竹+弄) must be reachable via leaf parts ⺮王廾"
         );
-        let index = dictionary.by_word["筭"];
-        assert_eq!(
-            dictionary.entries[index].parts,
-            vec!["竹".to_owned(), "弄".to_owned()]
-        );
+        let index = dictionary.by_word["筭"] as usize;
+        assert_eq!(&*dictionary.entries[index].parts, &["竹", "弄"]);
         let (exact, partial) = dictionary.search("木目心");
         assert!(
             exact
@@ -1202,7 +1387,7 @@ mod tests {
             exact
                 .iter()
                 .chain(&partial)
-                .any(|index| dictionary.entries[*index].parts.contains(&"竹".to_owned())),
+                .any(|index| dictionary.entries[*index].parts.contains(&"竹")),
             "⺮ must reach entries with a 竹 component"
         );
     }
@@ -1229,10 +1414,29 @@ mod tests {
             .iter()
             .find(|index| dictionary.entries[**index].word == "搼")
             .expect("搼 in partial results");
-        assert_eq!(
-            dictionary.entries[*gen_index].parts,
-            vec!["手".to_owned(), "拳".to_owned()]
+        assert_eq!(&*dictionary.entries[*gen_index].parts, &["手", "拳"]);
+    }
+
+    #[test]
+    fn high_fanout_eight_char_query_finishes_promptly() {
+        let dictionary = Dictionary::load();
+        let started = std::time::Instant::now();
+        let _ = dictionary.search("龍网長龜殺難終齒");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "high fan-out query took {:?}",
+            started.elapsed()
         );
+    }
+
+    #[test]
+    fn metric_route_normalizes_known_and_unknown_paths() {
+        assert_eq!(metric_route("/healthz"), "/healthz");
+        assert_eq!(metric_route("/v1/zuzi"), "/v1/zuzi");
+        assert_eq!(metric_route("/v1/grades/onegrade1st"), "/v1/grades/{grade}");
+        assert_eq!(metric_route("/v1/grades/a/b"), "unmatched");
+        assert_eq!(metric_route("/swagger.json"), "unmatched");
+        assert_eq!(metric_route("/.env"), "unmatched");
     }
 
     #[test]
