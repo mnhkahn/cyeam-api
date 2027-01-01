@@ -1,0 +1,366 @@
+{
+  "version": 1,
+  "refreshSeconds": 3600,
+  "repackagerPrefixes": [
+    "unsloth",
+    "bartowski",
+    "ggml-org",
+    "lmstudio-community",
+    "hugging-quants",
+    "mlx-community",
+    "mradermacher",
+    "quantfactory",
+    "thebloke",
+    "pro",
+    "free"
+  ],
+  "remotePresets": [
+    {
+      "id": "openrouter",
+      "label": "OpenRouter",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "defaultModel": "openrouter/free",
+      "clearApiKey": false,
+      "hideOnPlay": false
+    },
+    {
+      "id": "dashscope",
+      "label": "千问百炼",
+      "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "defaultModel": "qwen-turbo",
+      "clearApiKey": false,
+      "hideOnPlay": false
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "defaultModel": "deepseek-chat",
+      "clearApiKey": false,
+      "hideOnPlay": false
+    },
+    {
+      "id": "siliconflow",
+      "label": "硅基流动",
+      "baseUrl": "https://api.siliconflow.cn/v1",
+      "defaultModel": "Qwen/Qwen3-8B",
+      "clearApiKey": false,
+      "hideOnPlay": false
+    },
+    {
+      "id": "nvidia",
+      "label": "NVIDIA",
+      "baseUrl": "https://integrate.api.nvidia.com/v1",
+      "defaultModel": "poolside/laguna-xs-2.1",
+      "clearApiKey": false,
+      "hideOnPlay": false
+    },
+    {
+      "id": "ollama",
+      "label": "Ollama",
+      "baseUrl": "http://192.168.1.100:11434/v1",
+      "defaultModel": "qwen3:4b",
+      "clearApiKey": true,
+      "hideOnPlay": true
+    }
+  ],
+  "brands": [
+    {
+      "id": "openrouter",
+      "label": "OpenRouter",
+      "color": "#69C1E0",
+      "icon": "openrouter",
+      "glyph": "OR",
+      "logoUrl": "",
+      "orgs": ["openrouter"],
+      "keywords": [],
+      "regex": ""
+    },
+    {
+      "id": "nvidia",
+      "label": "NVIDIA",
+      "color": "#8AD432",
+      "icon": "nvidia",
+      "glyph": "NV",
+      "logoUrl": "",
+      "orgs": ["nvidia"],
+      "keywords": ["nemotron"],
+      "regex": ""
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "color": "#5B8FF9",
+      "icon": "deepseek",
+      "glyph": "DS",
+      "logoUrl": "",
+      "orgs": ["deepseek", "deepseek-ai"],
+      "keywords": ["deepseek"],
+      "regex": ""
+    },
+    {
+      "id": "qwen",
+      "label": "通义千问",
+      "color": "#8E7CFF",
+      "icon": "qwen",
+      "glyph": "千",
+      "logoUrl": "",
+      "orgs": ["qwen", "alibaba", "alibaba-nlp"],
+      "keywords": ["qwen", "qwq", "qvq", "tongyi", "千问"],
+      "regex": ""
+    },
+    {
+      "id": "anthropic",
+      "label": "Claude",
+      "color": "#E69B6B",
+      "icon": "anthropic",
+      "glyph": "A",
+      "logoUrl": "",
+      "orgs": ["anthropic"],
+      "keywords": ["claude"],
+      "regex": ""
+    },
+    {
+      "id": "google",
+      "label": "Google",
+      "color": "#68B5FF",
+      "icon": "google",
+      "glyph": "G",
+      "logoUrl": "",
+      "orgs": ["google"],
+      "keywords": ["gemini", "gemma", "palm"],
+      "regex": ""
+    },
+    {
+      "id": "zhipu",
+      "label": "智谱 GLM",
+      "color": "#4CD4B0",
+      "icon": "zhipu",
+      "glyph": "Z",
+      "logoUrl": "",
+      "orgs": ["z-ai", "zai-org", "thudm", "zhipu", "zhipuai"],
+      "keywords": ["glm", "zhipu", "智谱"],
+      "regex": ""
+    },
+    {
+      "id": "moonshot",
+      "label": "Kimi",
+      "color": "#E8E2C8",
+      "icon": "moonshot",
+      "glyph": "K",
+      "logoUrl": "",
+      "orgs": ["moonshot", "moonshotai"],
+      "keywords": ["kimi", "moonshot"],
+      "regex": ""
+    },
+    {
+      "id": "minimax",
+      "label": "MiniMax",
+      "color": "#F27B9B",
+      "icon": "minimax",
+      "glyph": "MM",
+      "logoUrl": "",
+      "orgs": ["minimax", "minimaxai"],
+      "keywords": ["minimax", "abab"],
+      "regex": ""
+    },
+    {
+      "id": "mistral",
+      "label": "Mistral",
+      "color": "#F5A642",
+      "icon": "mistral",
+      "glyph": "M",
+      "logoUrl": "",
+      "orgs": ["mistral", "mistralai"],
+      "keywords": ["mistral", "mixtral", "codestral", "devstral", "pixtral", "ministral"],
+      "regex": ""
+    },
+    {
+      "id": "xai",
+      "label": "xAI Grok",
+      "color": "#E4E8EF",
+      "icon": "xai",
+      "glyph": "X",
+      "logoUrl": "",
+      "orgs": ["x-ai", "xai"],
+      "keywords": ["grok"],
+      "regex": ""
+    },
+    {
+      "id": "tencent",
+      "label": "腾讯混元",
+      "color": "#52B8FF",
+      "icon": "tencent",
+      "glyph": "混",
+      "logoUrl": "",
+      "orgs": ["tencent"],
+      "keywords": ["hunyuan", "混元"],
+      "regex": "(^|[^a-z0-9])hy[0-9]"
+    },
+    {
+      "id": "bytedance",
+      "label": "豆包",
+      "color": "#5EC8F2",
+      "icon": "bytedance",
+      "glyph": "豆",
+      "logoUrl": "",
+      "orgs": ["bytedance", "bytedance-seed"],
+      "keywords": ["doubao", "豆包", "bytedance"],
+      "regex": ""
+    },
+    {
+      "id": "baidu",
+      "label": "百度文心",
+      "color": "#5A9BFF",
+      "icon": "baidu",
+      "glyph": "文",
+      "logoUrl": "",
+      "orgs": ["baidu"],
+      "keywords": ["ernie", "文心"],
+      "regex": ""
+    },
+    {
+      "id": "poolside",
+      "label": "Poolside",
+      "color": "#4DD0C8",
+      "icon": "poolside",
+      "glyph": "P",
+      "logoUrl": "",
+      "orgs": ["poolside"],
+      "keywords": ["laguna", "poolside"],
+      "regex": ""
+    },
+    {
+      "id": "cohere",
+      "label": "Cohere",
+      "color": "#63C99F",
+      "icon": "cohere",
+      "glyph": "C",
+      "logoUrl": "",
+      "orgs": ["cohere", "cohereforai"],
+      "keywords": ["command-r", "command-a", "cohere"],
+      "regex": ""
+    },
+    {
+      "id": "amazon",
+      "label": "Amazon Nova",
+      "color": "#F4A949",
+      "icon": "amazon",
+      "glyph": "N",
+      "logoUrl": "",
+      "orgs": ["amazon"],
+      "keywords": [],
+      "regex": "(^|[^a-z0-9])nova[-_](micro|lite|pro|premier|2)"
+    },
+    {
+      "id": "microsoft",
+      "label": "Microsoft",
+      "color": "#6CC4FF",
+      "icon": "microsoft",
+      "glyph": "MS",
+      "logoUrl": "",
+      "orgs": ["microsoft"],
+      "keywords": [],
+      "regex": "(^|[^a-z0-9])phi[-_]?[234]($|[^a-z0-9])"
+    },
+    {
+      "id": "meta",
+      "label": "Meta Llama",
+      "color": "#54A8FF",
+      "icon": "meta",
+      "glyph": "L",
+      "logoUrl": "",
+      "orgs": ["meta", "meta-llama"],
+      "keywords": ["llama"],
+      "regex": ""
+    },
+    {
+      "id": "openai",
+      "label": "OpenAI",
+      "color": "#4FD1A5",
+      "icon": "openai",
+      "glyph": "OA",
+      "logoUrl": "",
+      "orgs": ["openai"],
+      "keywords": ["gpt", "chatgpt"],
+      "regex": "(^|[^a-z0-9])o[134]($|[-_.:/])"
+    },
+    {
+      "id": "stepfun",
+      "label": "阶跃星辰",
+      "color": "#6CB8FF",
+      "icon": "stepfun",
+      "glyph": "阶",
+      "logoUrl": "",
+      "orgs": ["stepfun", "stepfun-ai"],
+      "keywords": ["stepfun"],
+      "regex": "(^|[^a-z0-9])step[-_]?[0-9]"
+    },
+    {
+      "id": "yi",
+      "label": "零一万物",
+      "color": "#38C9B0",
+      "icon": "",
+      "glyph": "Yi",
+      "logoUrl": "",
+      "orgs": ["01-ai"],
+      "keywords": ["01-ai"],
+      "regex": "(^|[^a-z0-9])yi[-_]?[0-9]"
+    },
+    {
+      "id": "baichuan",
+      "label": "百川",
+      "color": "#F08C4B",
+      "icon": "",
+      "glyph": "川",
+      "logoUrl": "",
+      "orgs": ["baichuan-inc", "baichuan"],
+      "keywords": ["baichuan", "百川"],
+      "regex": ""
+    },
+    {
+      "id": "internlm",
+      "label": "书生浦语",
+      "color": "#6CA6F5",
+      "icon": "",
+      "glyph": "书",
+      "logoUrl": "",
+      "orgs": ["internlm", "shanghai_ai_laboratory"],
+      "keywords": ["internlm", "书生"],
+      "regex": ""
+    },
+    {
+      "id": "sensetime",
+      "label": "商汤日日新",
+      "color": "#E86F7A",
+      "icon": "",
+      "glyph": "商",
+      "logoUrl": "",
+      "orgs": ["sensenova", "sensetime"],
+      "keywords": ["sensenova", "sensechat", "日日新"],
+      "regex": ""
+    },
+    {
+      "id": "spark",
+      "label": "讯飞星火",
+      "color": "#5CA8FF",
+      "icon": "",
+      "glyph": "星",
+      "logoUrl": "",
+      "orgs": ["iflytek"],
+      "keywords": ["sparkdesk", "星火"],
+      "regex": ""
+    },
+    {
+      "id": "thinkingmachines",
+      "label": "Thinking Machines",
+      "color": "#C9A5F5",
+      "icon": "",
+      "glyph": "TM",
+      "logoUrl": "",
+      "orgs": ["thinkingmachines"],
+      "keywords": ["inkling"],
+      "regex": ""
+    }
+  ]
+}

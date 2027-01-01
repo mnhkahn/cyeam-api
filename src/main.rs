@@ -24,6 +24,7 @@ const JP_VARIANTS: &str = include_str!("../data/jp_variants.txt");
 const CHAR_VARIANTS: &str = include_str!("../data/char_variants.txt");
 const IDS_STRUCT: &str = include_str!("../data/ids_struct.txt");
 const STROKES: &str = include_str!("../data/stoke.dat");
+const MODEL_BRANDS_JSON: &str = include_str!("../data/model_brands.json");
 include!(concat!(env!("OUT_DIR"), "/zuci_table.rs"));
 include!(concat!(env!("OUT_DIR"), "/pinyin_table.rs"));
 const MAX_INPUT_CHARS: usize = 8;
@@ -208,6 +209,7 @@ async fn main() {
         .route("/v1/hanzi", get(lookup_characters))
         .route("/v1/grades/{grade}", get(lookup_grade))
         .route("/v1/pinyin", get(lookup_pinyin))
+        .route("/v1/ai/model-brands", get(model_brands))
         .route("/tool/asciiimg/exec", post(ascii_image))
         .layer(DefaultBodyLimit::max(ASCII_UPLOAD_MAX_BYTES))
         .with_state(state)
@@ -259,12 +261,66 @@ async fn health() -> &'static str {
     "ok"
 }
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn model_brands_etag() -> String {
+    format!("\"{:016x}\"", fnv1a_64(MODEL_BRANDS_JSON.as_bytes()))
+}
+
+async fn model_brands(headers: axum::http::HeaderMap) -> Response {
+    let etag = model_brands_etag();
+    let cache_control = HeaderValue::from_static("public, max-age=3600");
+    let etag_header =
+        HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("\"v1\""));
+
+    if let Some(if_none_match) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        if if_none_match
+            .split(',')
+            .any(|tag| tag.trim() == etag || tag.trim().trim_start_matches("W/") == etag)
+        {
+            return (
+                StatusCode::NOT_MODIFIED,
+                [
+                    (header::ETAG, etag_header),
+                    (header::CACHE_CONTROL, cache_control),
+                ],
+            )
+                .into_response();
+        }
+    }
+
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json; charset=utf-8"),
+            ),
+            (header::ETAG, etag_header),
+            (header::CACHE_CONTROL, cache_control),
+        ],
+        MODEL_BRANDS_JSON,
+    )
+        .into_response()
+}
+
 fn metric_route(path: &str) -> &'static str {
     match path {
         "/healthz" => "/healthz",
         "/v1/zuzi" => "/v1/zuzi",
         "/v1/hanzi" => "/v1/hanzi",
         "/v1/pinyin" => "/v1/pinyin",
+        "/v1/ai/model-brands" => "/v1/ai/model-brands",
         "/tool/asciiimg/exec" => "/tool/asciiimg/exec",
         p if p.starts_with("/v1/grades/") && !p["/v1/grades/".len()..].contains('/') => {
             "/v1/grades/{grade}"
@@ -1433,10 +1489,59 @@ mod tests {
     fn metric_route_normalizes_known_and_unknown_paths() {
         assert_eq!(metric_route("/healthz"), "/healthz");
         assert_eq!(metric_route("/v1/zuzi"), "/v1/zuzi");
+        assert_eq!(metric_route("/v1/ai/model-brands"), "/v1/ai/model-brands");
         assert_eq!(metric_route("/v1/grades/onegrade1st"), "/v1/grades/{grade}");
         assert_eq!(metric_route("/v1/grades/a/b"), "unmatched");
         assert_eq!(metric_route("/swagger.json"), "unmatched");
         assert_eq!(metric_route("/.env"), "unmatched");
+    }
+
+    #[test]
+    fn model_brands_json_is_valid_and_has_presets_and_brands() {
+        #[derive(Deserialize)]
+        struct RemotePreset {
+            id: String,
+            label: String,
+            #[serde(rename = "baseUrl")]
+            base_url: String,
+            #[serde(rename = "defaultModel")]
+            default_model: String,
+        }
+        #[derive(Deserialize)]
+        struct BrandRule {
+            id: String,
+            label: String,
+            color: String,
+        }
+        #[derive(Deserialize)]
+        struct ModelBrandsDoc {
+            version: u32,
+            #[serde(rename = "refreshSeconds")]
+            refresh_seconds: u64,
+            #[serde(rename = "remotePresets")]
+            remote_presets: Vec<RemotePreset>,
+            brands: Vec<BrandRule>,
+        }
+        // Validate embedded JSON using axum's JSON extractor parser (serde_json via axum).
+        let doc: ModelBrandsDoc =
+            axum::Json::<ModelBrandsDoc>::from_bytes(MODEL_BRANDS_JSON.as_bytes())
+                .expect("data/model_brands.json must be valid JSON")
+                .0;
+        assert!(doc.version >= 1);
+        assert!(doc.refresh_seconds >= 300);
+        assert!(doc.remote_presets.len() >= 4);
+        assert!(doc.remote_presets.iter().all(|p| !p.id.is_empty()
+            && !p.label.is_empty()
+            && !p.base_url.is_empty()
+            && !p.default_model.is_empty()));
+        assert!(doc.brands.iter().any(|b| b.id == "openrouter"));
+        assert!(doc.brands.iter().any(|b| b.id == "qwen"));
+        assert!(
+            doc.brands
+                .iter()
+                .all(|b| !b.id.is_empty() && !b.label.is_empty() && b.color.starts_with('#'))
+        );
+        assert!(model_brands_etag().starts_with('"'));
     }
 
     #[test]
